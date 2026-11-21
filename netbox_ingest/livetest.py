@@ -238,6 +238,8 @@ def find_object(mapping, text, user=None):
     model = mapping.model
     if model is None:
         return None, _('The model of this mapping is not installed.')
+    if targets.model_error(model):
+        return None, targets.model_error(model)
     text = (text or '').strip()
     if not text:
         return None, _('Enter an object to test against.')
@@ -254,7 +256,11 @@ def find_object(mapping, text, user=None):
                 model=model._meta.verbose_name, id=text[1:])
         return obj, ''
     wanted = matching.make_key(text, ignore_case=mapping.ignore_case)
-    keys = matching.object_keys(queryset, mapping.object_key_field, mapping.object_key_regex, mapping.ignore_case)
+    try:
+        keys = matching.object_keys(queryset, mapping.object_key_field, mapping.object_key_regex,
+                                    mapping.ignore_case)
+    except matching.FilterError as exc:
+        return None, str(exc)
     pks = keys.get(wanted, [])
     if not pks:
         return None, _('No {model} has the key "{key}" in {field} (after the object filter).').format(

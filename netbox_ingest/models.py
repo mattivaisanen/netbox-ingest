@@ -31,6 +31,29 @@ from .choices import (
 )
 
 
+def _request_user():
+    """The signed-in user of the web or API request being handled, or None."""
+    try:
+        from netbox.context import current_request
+    except ImportError:
+        return None
+    request = current_request.get()
+    user = getattr(request, 'user', None)
+    return user if user is not None and user.is_authenticated else None
+
+
+def claim_source(source_id):
+    """
+    Makes the current request's user the owner of a source. Called whenever a
+    source, mapping or field is saved: whoever last changed what a source
+    writes is the one whose permissions its scheduled runs use, so editing
+    someone else's source never borrows their rights.
+    """
+    user = _request_user()
+    if user is not None and source_id:
+        Source.objects.filter(pk=source_id).exclude(owner=user).update(owner=user)
+
+
 class TimestampedModel(BaseModel):
     created = models.DateTimeField(verbose_name=_('created'), auto_now_add=True)
     last_updated = models.DateTimeField(verbose_name=_('last updated'), auto_now=True)
@@ -93,7 +116,8 @@ class Source(TimestampedModel):
     secret_ciphertext = models.TextField(blank=True, editable=False)
     secret_env = models.CharField(
         verbose_name=_('secret from environment variable'), max_length=100, blank=True,
-        help_text=_('Name of an environment variable holding the secret. Used instead of a stored secret.'),
+        help_text=_('Name of an environment variable holding the secret, starting with the administrator\'s '
+                    'prefix (INGEST_ by default). Used instead of a stored secret.'),
     )
 
     # Pagination
@@ -137,6 +161,12 @@ class Source(TimestampedModel):
         verbose_name=_('run every (minutes)'), null=True, blank=True,
         help_text=_('Empty: manual runs only. Scheduled runs write directly, without a dry run.'),
     )
+    #: The person whose permissions scheduled runs write with: whoever last
+    #: changed the source, one of its mappings or fields. Set automatically.
+    owner = models.ForeignKey(
+        to=settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, editable=False,
+        related_name='+', verbose_name=_('owner'),
+    )
 
     class Meta:
         ordering = ('name',)
@@ -151,6 +181,12 @@ class Source(TimestampedModel):
 
     def get_absolute_url(self):
         return reverse('plugins:netbox_ingest:source', args=[self.pk])
+
+    def save(self, *args, **kwargs):
+        user = _request_user()
+        if user is not None:
+            self.owner = user
+        super().save(*args, **kwargs)
 
     @property
     def has_secret(self):
@@ -182,6 +218,11 @@ class Source(TimestampedModel):
             errors['lookup_key_path'] = _('A lookup needs both the key path and the value path.')
         if not isinstance(self.headers, dict):
             errors['headers'] = _('Headers must be a JSON object.')
+        from .secrets import env_name_error
+
+        message = env_name_error(self.secret_env)
+        if message:
+            errors['secret_env'] = message
         if errors:
             raise ValidationError(errors)
 
@@ -243,13 +284,21 @@ class Mapping(TimestampedModel):
     def model(self):
         return self.object_type.model_class()
 
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        claim_source(self.source_id)
+
     def clean(self):
         super().clean()
         from . import matching
 
+        from . import targets
+
         errors = {}
-        if self.object_type_id and self.model is None:
-            errors['object_type'] = _('This model is not installed.')
+        if self.object_type_id:
+            message = targets.model_error(self.model)
+            if message:
+                errors['object_type'] = message
         for field in ('record_key_regex', 'object_key_regex'):
             message = matching.regex_error(getattr(self, field))
             if message:
@@ -331,6 +380,11 @@ class MappingField(TimestampedModel):
             errors['expression' if self.transform != TransformChoices.LOOKUP else 'table'] = message
         if errors:
             raise ValidationError(errors)
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        if self.mapping_id:
+            claim_source(self.mapping.source_id)
 
     @property
     def is_custom_field(self):

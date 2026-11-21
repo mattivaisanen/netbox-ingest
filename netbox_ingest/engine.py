@@ -11,6 +11,12 @@ with the rows locked, so a person saving the same object at the same moment
 either goes first (and the plugin sees the edit) or waits. A dry run does
 everything except the write and stores the planned writes; applying it later
 writes only what still holds the value the dry run saw.
+
+Every run writes with one person's permissions (acting_user()): the person
+who started it, or for scheduled runs the source's owner. Objects that
+person may not change (object permission constraints included) are left out
+of matching, so a constrained permission never reaches further than it would
+in NetBox's own edit forms.
 """
 import json
 import logging
@@ -23,7 +29,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from . import http, jsonpath, matching, targets, transforms
-from .choices import FetchModeChoices, ItemStatusChoices as S, RunStatusChoices
+from .choices import FetchModeChoices, ItemStatusChoices as S, RunStatusChoices, TriggerChoices
 from .models import Run, RunItem, WrittenValue
 from .secrets import SecretError
 from .settings import get_setting
@@ -34,6 +40,9 @@ logger = logging.getLogger('netbox_ingest')
 CHUNK = 500
 #: Key for PostgreSQL advisory locks (one per source): "ingest" in hex-ish.
 LOCK_CLASS = 0x1A6E57
+#: Second key of the lock taken while counting running runs. Source IDs start
+#: at 1, so 0 never collides with a source's lock.
+SLOT_LOCK = 0
 
 UNCHANGED = 'unchanged'
 WRITE = 'write'
@@ -137,25 +146,101 @@ def _unlock(source_id):
         cursor.execute('SELECT pg_advisory_unlock(%s, %s)', [LOCK_CLASS, source_id])
 
 
+def acting_user(run):
+    """Whose permissions a run writes with: who started it, or the source's owner."""
+    if run.trigger == TriggerChoices.SCHEDULE or run.user_id is None:
+        return run.source.owner
+    return run.user
+
+
+def user_error(user, source):
+    """A message when user may not run source at all, else ''."""
+    if user is None:
+        return ('The source has no owner. Save the source once: whoever saves it becomes its owner, and '
+                'its runs write with that person\'s permissions.')
+    if not user.is_active:
+        return f'The source\'s owner {user} is no longer active. Save the source to take it over.'
+    if not user.has_perm('netbox_ingest.run_source'):
+        return f'{user} may no longer run sources (netbox_ingest.run_source).'
+    return ''
+
+
+def writable_queryset(queryset, user):
+    """
+    queryset narrowed to the objects user may change, object permission
+    constraints included. A model without NetBox's restricted querysets is
+    only written for superusers.
+    """
+    if hasattr(queryset, 'restrict'):
+        return queryset.restrict(user, 'change')
+    return queryset if user.is_superuser else queryset.none()
+
+
+def reap_stale_runs(exclude=None):
+    """
+    Marks runs left "running" by a worker that died as failed. A live run
+    holds its source's advisory lock for as long as its database connection
+    lives, so a running run whose lock is free has no worker any more.
+    Returns how many were marked.
+    """
+    reaped = 0
+    stale = Run.objects.filter(status=RunStatusChoices.RUNNING)
+    if exclude is not None:
+        stale = stale.exclude(pk=exclude)
+    for other in stale.only('pk', 'source_id'):
+        if not _try_lock(other.source_id):
+            continue  # its worker still holds the lock
+        # Taken (or taken again, for our own source): give it straight back.
+        _unlock(other.source_id)
+        reaped += Run.objects.filter(pk=other.pk, status=RunStatusChoices.RUNNING).update(
+            status=RunStatusChoices.FAILED, finished=timezone.now(),
+            error='The NetBox worker stopped before the run finished (restarted or killed).',
+        )
+    if reaped:
+        logger.warning('Marked %s run(s) as failed: their worker had stopped.', reaped)
+    return reaped
+
+
+def _claim_slot(run):
+    """
+    Marks run as running if fewer than max_concurrent_runs are going. The
+    count and the mark happen under one lock, so two workers can't both take
+    the last slot.
+    """
+    limit = int(get_setting('max_concurrent_runs'))
+    with transaction.atomic():
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT pg_advisory_xact_lock(%s, %s)', [LOCK_CLASS, SLOT_LOCK])
+        reap_stale_runs(exclude=run.pk)
+        if Run.objects.filter(status=RunStatusChoices.RUNNING).exclude(pk=run.pk).count() >= limit:
+            return False
+        Run.objects.filter(pk=run.pk).update(status=RunStatusChoices.RUNNING, started=run.started)
+    return True
+
+
 def execute(run):
     """Runs a queued run (dry or live). Called by the background job."""
     source = run.source
     report = Report(run)
-    Run.objects.filter(pk=run.pk).update(status=RunStatusChoices.RUNNING, started=timezone.now())
     run.started = timezone.now()
 
     if not _try_lock(source.pk):
         return _finish(run, report, RunStatusChoices.SKIPPED, 'Another run of this source is still going.')
     try:
-        limit = int(get_setting('max_concurrent_runs'))
-        if Run.objects.filter(status=RunStatusChoices.RUNNING).exclude(pk=run.pk).count() >= limit:
+        user = acting_user(run)
+        message = user_error(user, source)
+        if message:
+            return _finish(run, report, RunStatusChoices.SKIPPED, message)
+        if not _claim_slot(run):
             return _finish(run, report, RunStatusChoices.SKIPPED,
-                           f'{limit} runs were already going (max_concurrent_runs).')
+                           f'{get_setting("max_concurrent_runs")} runs were already going (max_concurrent_runs).')
+        report.log('info', f'Writing with the permissions of {user}.')
+        _note_approval(report)
         started = time.monotonic()
         client = None
         try:
             client = http.Client(source)
-            _execute(run, source, client, report)
+            _execute(run, source, client, report, user)
             status, error = (RunStatusChoices.DRY_RUN if run.dry_run else RunStatusChoices.COMPLETED), ''
         except (RunError, http.FetchError, SecretError, matching.FilterError) as exc:
             status, error = RunStatusChoices.FAILED, str(exc)
@@ -170,6 +255,15 @@ def execute(run):
         return _finish(run, report, status, error)
     finally:
         _unlock(source.pk)
+
+
+def _note_approval(report):
+    """Says in the run log that change approval does not see these writes."""
+    from django.apps import apps
+
+    if apps.is_installed('netbox_change_approval'):
+        report.log('warning', 'netbox-change-approval is installed, but ingest writes are bulk updates that '
+                              'it does not see: they are not sent for approval.')
 
 
 def _finish(run, report, status, error=''):
@@ -189,7 +283,7 @@ def _finish(run, report, status, error=''):
     return run
 
 
-def _execute(run, source, client, report):
+def _execute(run, source, client, report, user):
     mappings = list(source.mappings.filter(enabled=True).select_related('object_type').prefetch_related('fields'))
     if not mappings:
         raise RunError('The source has no enabled mappings.')
@@ -212,6 +306,14 @@ def _execute(run, source, client, report):
         if model is None:
             report.log('error', f'{mapping.name}: its model is no longer installed; skipped.')
             continue
+        message = targets.model_error(model)
+        if message:
+            report.log('error', f'{mapping.name}: {message} Skipped.')
+            continue
+        meta = model._meta
+        if not user.has_perm(f'{meta.app_label}.change_{meta.model_name}'):
+            report.log('error', f'{mapping.name}: {user} may not change {meta.verbose_name_plural}; skipped.')
+            continue
         fields = [f for f in mapping.fields.all() if f.enabled]
         resolved = []
         for field in fields:
@@ -223,7 +325,12 @@ def _execute(run, source, client, report):
             report.log('warning', f'{mapping.name}: no enabled fields; skipped.')
             continue
         object_type = ContentType.objects.get_for_model(model)
-        queryset = matching.filtered_queryset(model, mapping.object_filter)
+        filtered = matching.filtered_queryset(model, mapping.object_filter)
+        queryset = writable_queryset(filtered, user)
+        if not user.is_superuser:
+            hidden = filtered.count() - queryset.count()
+            if hidden:
+                report.log('warning', f'{mapping.name}: {hidden} objects left out: {user} may not change them.')
         if records is not None:
             matched = _match_bulk(mapping, object_type, queryset, records, report)
         else:
@@ -461,7 +568,14 @@ def _reindex(model, pks):
 #
 
 def apply(run, user):
-    """Writes a dry run's planned values that NetBox still holds as the dry run saw them."""
+    """
+    Writes a dry run's planned values that NetBox still holds as the dry run
+    saw them, with the permissions of user (who applies it).
+    """
+    message = user_error(user, run.source)
+    if message:
+        Run.objects.filter(pk=run.pk).update(status=RunStatusChoices.DRY_RUN)
+        raise RunError(message)
     Run.objects.filter(pk=run.pk).update(status=RunStatusChoices.APPLYING)
     if not _try_lock(run.source_id):
         Run.objects.filter(pk=run.pk).update(status=RunStatusChoices.DRY_RUN)
@@ -473,7 +587,7 @@ def apply(run, user):
         for item in items:
             by_type[item.object_type_id].append(item)
         for type_items in by_type.values():
-            _apply_items(run, type_items, counts)
+            _apply_items(run, type_items, counts, user)
         RunItem.objects.bulk_update(items, ['status', 'message'], batch_size=2000)
         totals = dict(run.counts)
         totals[S.PLANNED] = 0
@@ -494,14 +608,18 @@ def apply(run, user):
         _unlock(run.source_id)
 
 
-def _apply_items(run, items, counts):
+def _apply_items(run, items, counts, user):
     from django.core.exceptions import ValidationError
 
     object_type = items[0].object_type
     model = object_type.model_class()
-    if model is None:
+    message = targets.model_error(model)
+    if not message and not user.has_perm(f'{model._meta.app_label}.change_{model._meta.model_name}'):
+        message = f'{user} may not change {model._meta.verbose_name_plural}.'
+    if message:
         for item in items:
-            item.status, item.message = S.FAILED, 'The model is no longer installed.'
+            item.status, item.message = S.FAILED, message
+            counts[item.status] += 1
         return
     resolved = {}
     for start in range(0, len(items), CHUNK):
@@ -515,7 +633,10 @@ def _apply_items(run, items, counts):
                     resolved[item.target] = exc
         columns = sorted({c for t in resolved.values() if not isinstance(t, Exception) for c in t.columns})
         with transaction.atomic():
-            rows = {row['pk']: row for row in model.objects.filter(pk__in=pks).select_for_update(of=('self',))
+            # IDs first: a permission constraint may make the query DISTINCT,
+            # which PostgreSQL does not allow with FOR UPDATE.
+            allowed = list(writable_queryset(model.objects.filter(pk__in=pks), user).values_list('pk', flat=True))
+            rows = {row['pk']: row for row in model.objects.filter(pk__in=allowed).select_for_update(of=('self',))
                     .values('pk', *columns)}
             ownership, written = [], set()
             for item in chunk:
@@ -523,7 +644,8 @@ def _apply_items(run, items, counts):
                 row = rows.get(item.object_id)
                 if isinstance(target, Exception) or row is None:
                     item.status = S.FAILED
-                    item.message = str(target) if isinstance(target, Exception) else 'The object was deleted.'
+                    item.message = str(target) if isinstance(target, Exception) else \
+                        f'The object was deleted, or {user} may not change it.'
                     counts[item.status] += 1
                     continue
                 current = target.read(row)

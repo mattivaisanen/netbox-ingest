@@ -35,9 +35,19 @@ class IngestConfig(PluginConfig):
         'max_response_mb': 20,
         # Pages followed per fetch before the run stops paging.
         'max_pages': 500,
-        # Host names sources may call (fnmatch patterns such as "*.example.net").
-        # Empty: any host.
+        # Hosts sources may call: name patterns ("*.example.net") or IP
+        # networks ("10.20.0.0/16"). Empty: any public host. Private,
+        # loopback and link-local addresses are only called when an entry
+        # here matches them. See docs/configuration.md.
         'allowed_hosts': [],
+        # Redirects followed per request, each checked against allowed_hosts.
+        'max_redirects': 5,
+        # Environment variables a source may read its secret from must start
+        # with this. '' allows any variable, the worker's own secrets included.
+        'secret_env_prefix': 'INGEST_',
+        # Off: mappings cannot write foreign keys (site, rack, primary_ip4, ...),
+        # because a bulk write skips the checks and cached fields save() keeps.
+        'allow_foreign_keys': False,
         # Run history: total size kept and maximum age. The newest run of each
         # source is always kept.
         'retention_mb': 100,

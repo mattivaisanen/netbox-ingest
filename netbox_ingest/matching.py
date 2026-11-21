@@ -2,14 +2,17 @@
 Matching API records to NetBox objects.
 
 Both sides produce a key: the record from a JSON path, the object from a
-field (any Django lookup path, e.g. "name" or "primary_ip4__address"). An
+field. The object field is one of the model's own fields, a custom field
+(custom_field_data__<name>), or one hop to a linked object's name, slug or
+address (site__name, primary_ip4__address). Deeper paths are refused: with
+the match counts a dry run shows, they would let a user probe fields of any
+related object, password hashes included. An
 optional regex on either side narrows the key: its first group, or the whole
 match when it has no group. Keys that don't match their regex are left out.
 """
 import re
 from functools import lru_cache
 
-from django.core.exceptions import FieldError
 from django.http import QueryDict
 
 from netbox.registry import registry
@@ -53,12 +56,45 @@ def make_key(value, regex='', ignore_case=True):
     return text.casefold() if ignore_case else text
 
 
-def object_key_error(model, field):
-    """A message if field is not a usable lookup path on model."""
+#: Fields of a linked object an object key may use (one hop only).
+RELATED_KEY_FIELDS = ('name', 'slug', 'address')
+
+
+def _plain_field(model, name):
+    """The concrete, non-many-to-many field name of model, or None."""
+    from django.core.exceptions import FieldDoesNotExist
+
     try:
-        model.objects.values_list(field)[:0].count()
-    except (FieldError, ValueError) as exc:
-        return f'Unknown field: {exc}'
+        field = model._meta.get_field(name)
+    except FieldDoesNotExist:
+        return None
+    if not getattr(field, 'concrete', False) or field.many_to_many or name.startswith('_'):
+        return None
+    return field
+
+
+def object_key_error(model, path):
+    """A message if path is not an allowed object key field on model, else ''."""
+    parts = (path or '').split('__')
+    if not all(parts):
+        return f'Unknown field: "{path}".'
+    if parts[0] == 'custom_field_data':
+        if len(parts) != 2:
+            return 'Field: a custom field is written custom_field_data__<name>.'
+        from extras.models import CustomField
+
+        if not any(cf.name == parts[1] for cf in CustomField.objects.get_for_model(model)):
+            return f'Field: {model._meta.verbose_name} has no custom field "{parts[1]}".'
+        return ''
+    field = _plain_field(model, parts[0])
+    if field is None:
+        return f'Unknown field: {model._meta.verbose_name} has no field "{parts[0]}".'
+    if len(parts) == 1:
+        return ''
+    if len(parts) > 2 or not field.is_relation or parts[1] not in RELATED_KEY_FIELDS \
+            or _plain_field(field.related_model, parts[1]) is None:
+        return (f'Field: only the model\'s own fields, custom_field_data__<name>, or one link followed by '
+                f'{", ".join(RELATED_KEY_FIELDS)} (e.g. {parts[0]}__name) can be used.')
     return ''
 
 
@@ -95,8 +131,16 @@ def filter_error(model, params):
     return ''
 
 
+def _check_key_path(model, field):
+    """Checked on every read too: a mapping may predate the rule."""
+    message = object_key_error(model, field)
+    if message:
+        raise FilterError(f'Object key field "{field}": {message}')
+
+
 def object_keys(queryset, field, regex='', ignore_case=True):
     """{key: [pk, ...]} for the objects in queryset. Objects without a key are left out."""
+    _check_key_path(queryset.model, field)
     keys = {}
     for pk, value in queryset.values_list('pk', field).iterator(chunk_size=2000):
         key = make_key(value, regex, ignore_case)
@@ -107,6 +151,7 @@ def object_keys(queryset, field, regex='', ignore_case=True):
 
 def object_key_by_pk(queryset, field, regex='', ignore_case=True):
     """{pk: key or None} for every object in queryset."""
+    _check_key_path(queryset.model, field)
     return {
         pk: make_key(value, regex, ignore_case)
         for pk, value in queryset.values_list('pk', field).iterator(chunk_size=2000)

@@ -6,7 +6,9 @@ Stored encrypted with Fernet (AES-128-CBC + HMAC-SHA256, from the
 NetBox's SECRET_KEY, so a database dump alone does not reveal secrets. If
 SECRET_KEY changes, stored secrets can no longer be read and must be entered
 again; runs say so. A secret can instead come from an environment variable
-of the NetBox worker, and then nothing is stored at all.
+of the NetBox worker, and then nothing is stored at all. Only variables
+starting with the secret_env_prefix setting can be used, so a source cannot
+read the worker's own secrets (database password, SECRET_KEY, ...).
 """
 import base64
 import hashlib
@@ -45,9 +47,24 @@ def decrypt(ciphertext):
         ) from exc
 
 
+def env_name_error(name):
+    """A message if name is not an environment variable sources may read, else ''."""
+    from .settings import get_setting
+
+    prefix = get_setting('secret_env_prefix') or ''
+    if name and not name.startswith(prefix):
+        return f'Only environment variables starting with {prefix} can be used (secret_env_prefix).'
+    return ''
+
+
 def get_secret(source):
     """The source's secret in plain text, '' if it has none."""
     if source.secret_env:
+        # Checked again here: the name may have been saved before the
+        # prefix existed or changed.
+        message = env_name_error(source.secret_env)
+        if message:
+            raise SecretError(message)
         value = os.environ.get(source.secret_env)
         if value is None:
             raise SecretError(f'The environment variable {source.secret_env} is not set for the NetBox worker.')

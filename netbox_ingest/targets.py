@@ -9,10 +9,13 @@ value is converted and validated here first, the same way the model field
 or custom field would.
 
 Writable: a model's own editable fields (text, numbers, choices such as
-status, booleans, dates, IP addresses, ...), foreign keys (by ID, or by a
-related object's name or slug), and custom fields as "cf_<name>". Not
-writable: the primary key, timestamps, many-to-many fields, generic
-relations and NetBox internals.
+status, booleans, dates, IP addresses, ...) and custom fields as
+"cf_<name>". Foreign keys (by ID, or by a related object's name or slug)
+only when the administrator turns on allow_foreign_keys: a bulk write skips
+Model.clean() and the cached fields save() keeps in step (a device's
+components keep their old site, a primary IP may not belong to the device).
+Never writable: the primary key, timestamps, many-to-many fields, generic
+relations, NetBox internals, and any model of the apps in BLOCKED_APPS.
 """
 import datetime
 import decimal
@@ -30,8 +33,52 @@ BLOCKED = {
 }
 
 
+#: Apps whose models no mapping may target: users, permissions, tokens and
+#: NetBox's own data, plus this plugin. Writing there could grant rights.
+BLOCKED_APPS = {'auth', 'users', 'core', 'contenttypes', 'sessions', 'admin', 'django_rq', 'netbox_ingest'}
+
+
+#: Fields whose save() or clean() does more than store the value: changing
+#: them with a bulk write would leave NetBox inconsistent (VLANs of an
+#: interface whose mode changed, prefix depth and child counts, IP range
+#: sizes, rack position checks). Not exhaustive; foreign keys are handled by
+#: allow_foreign_keys.
+SIDE_EFFECT_FIELDS = {
+    'dcim.interface': {'mode'},
+    'dcim.device': {'position', 'face'},
+    'ipam.prefix': {'prefix'},
+    'ipam.aggregate': {'prefix'},
+    'ipam.iprange': {'start_address', 'end_address'},
+}
+
+
 class TargetError(ValueError):
     pass
+
+
+def model_error(model):
+    """A message if mappings may not write model, else ''."""
+    if model is None:
+        return _('This model is not installed.')
+    if model._meta.app_label in BLOCKED_APPS:
+        return _('The plugin never writes {app} objects.').format(app=model._meta.app_label)
+    return ''
+
+
+def _natural_ordering(model, name):
+    """
+    The NaturalOrderingField kept from field name (e.g. "_name" from "name"),
+    or None. save() fills it; a bulk write has to fill it itself, or NetBox
+    sorts the object by its old name.
+    """
+    try:
+        from utilities.fields import NaturalOrderingField
+    except ImportError:
+        return None
+    for field in model._meta.concrete_fields:
+        if isinstance(field, NaturalOrderingField) and field.target_field == name:
+            return field
+    return None
 
 
 def jsonable(value):
@@ -105,6 +152,7 @@ class ModelFieldTarget(Target):
         self.field = field
         self.columns = (field.attname,)
         self.label = str(field.verbose_name)
+        self.natural = _natural_ordering(model, field.name)
 
     def read(self, row):
         return row.get(self.field.attname)
@@ -126,7 +174,12 @@ class ModelFieldTarget(Target):
         return value
 
     def update(self, queryset, value):
-        return queryset.update(**{self.field.attname: value})
+        values = {self.field.attname: value}
+        if self.natural is not None:
+            # What NaturalOrderingField.pre_save() would store.
+            text = value or ''
+            values[self.natural.attname] = self.natural.naturalize_function(text, max_length=self.natural.max_length)
+        return queryset.update(**values)
 
 
 class ForeignKeyTarget(Target):
@@ -260,8 +313,15 @@ def _writable(model, field):
     )
 
 
+def _has_side_effects(model, field):
+    return field.name in SIDE_EFFECT_FIELDS.get(model._meta.label_lower, ())
+
+
 def resolve(model, name):
     """The Target for name on model. Raises TargetError with a readable message."""
+    message = model_error(model)
+    if message:
+        raise TargetError(message)
     name = (name or '').strip()
     if name.startswith('cf_'):
         from extras.models import CustomField
@@ -277,9 +337,16 @@ def resolve(model, name):
     except FieldDoesNotExist:
         raise TargetError(_('{model} has no field "{name}". Custom fields are written as cf_<name>.').format(
             model=model._meta.verbose_name, name=name))
-    if not _writable(model, field):
+    if not _writable(model, field) or _has_side_effects(model, field):
         raise TargetError(_('The field "{name}" cannot be written by the plugin.').format(name=name))
     if isinstance(field, models.ForeignKey):
+        from .settings import get_setting
+
+        if not get_setting('allow_foreign_keys'):
+            raise TargetError(_(
+                '"{name}" links to another object. The administrator has not allowed writing links '
+                '(allow_foreign_keys), because a bulk write skips the checks NetBox makes on save.'
+            ).format(name=name))
         return ForeignKeyTarget(model, name, field)
     return ModelFieldTarget(model, name, field)
 
@@ -288,10 +355,17 @@ def available(model):
     """[(name, label, kind)] of everything writable on model, for help texts."""
     from extras.models import CustomField
 
+    from .settings import get_setting
+
+    if model_error(model):
+        return []
+    links = get_setting('allow_foreign_keys')
     out = []
     for field in model._meta.get_fields():
-        if getattr(field, 'concrete', False) and _writable(model, field):
+        if getattr(field, 'concrete', False) and _writable(model, field) and not _has_side_effects(model, field):
             kind = 'fk' if isinstance(field, models.ForeignKey) else 'field'
+            if kind == 'fk' and not links:
+                continue
             out.append((field.name, str(field.verbose_name), kind))
     for custom_field in CustomField.objects.get_for_model(model):
         out.append((f'cf_{custom_field.name}', custom_field.label or custom_field.name, 'cf'))

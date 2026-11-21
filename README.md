@@ -59,9 +59,34 @@ plugin never creates or deletes NetBox objects.
 
 Writes are made in bulk, outside NetBox's normal save path, so a scheduled
 run over thousands of objects does not add thousands of change log entries.
-The plugin's own run reports are the record of what it wrote. As a result,
-these writes also do not trigger NetBox event rules or webhooks, and do not
-change an object's "last updated" time.
+The plugin's own run reports are the record of what it wrote. The bulk
+write also skips everything else that hangs off saving an object:
+
+- NetBox event rules and webhooks do not fire, and the object's "last
+  updated" time does not change.
+- Change approval tools (such as netbox-change-approval) never see these
+  writes, so they are not held for approval. Each run says so in its log
+  when netbox-change-approval is installed.
+- Plugins that react to saves (signals) or read the change log miss them:
+  a rollback that looks for later edits, a search or relationship index
+  rebuilt from saves, a naming check run on save. They catch up only when
+  the object is saved some other way. NetBox's own global search is
+  refreshed by the plugin.
+- `Model.clean()` does not run. For that reason links to other objects
+  (site, rack, primary IP, ...) and a few fields whose save does extra work
+  (an interface's mode, a prefix, an IP range's addresses) are not writable
+  unless an administrator allows links (see
+  [docs/configuration.md](docs/configuration.md)).
+
+## Permissions
+
+A run writes with one person's permissions: whoever started it, or for a
+scheduled run the source's owner, which is the person who last changed the
+source, one of its mappings or fields. Objects that person may not change,
+including those outside a constrained permission, are left out. If the
+owner loses the permission to run sources, scheduled runs are skipped and
+say why. Users, permissions, tokens and NetBox's own system data can never
+be written.
 
 ## Requirements
 
@@ -101,6 +126,18 @@ cd /opt/netbox/netbox && python manage.py migrate
 ```
 
 Then restart NetBox and its worker.
+
+When upgrading from 0.1.0, check these after the restart:
+
+- Save each scheduled source once. Sources made with 0.1.0 have no owner,
+  and their scheduled runs are skipped until someone saves them.
+- Secrets read from environment variables must now start with `INGEST_`
+  (the `secret_env_prefix` setting). Rename the variable or change the
+  setting.
+- Private, loopback and link-local hosts must now be listed in
+  `allowed_hosts`.
+- Mapping fields that write links to other objects stop working until
+  `allow_foreign_keys` is turned on.
 
 ## Removing
 

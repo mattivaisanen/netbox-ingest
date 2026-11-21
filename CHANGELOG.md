@@ -12,6 +12,32 @@ New:
   NetBox object to see what a run would write. Nothing is written.
 - The source Test page also shows the response size and content type, and
   says when nothing is found at the records path.
+- Each source shows whose permissions it writes with ("Writes as").
+- Settings `max_redirects`, `secret_env_prefix` and `allow_foreign_keys`;
+  `allowed_hosts` also takes IP networks.
+
+Fixed:
+
+- Runs only write objects the person may change, object permission
+  constraints included. Scheduled runs write with the permissions of the
+  person who last changed the source, its mappings or fields, and are
+  skipped when that person may no longer run sources.
+- Mappings can no longer target users, permissions, tokens or NetBox's own
+  system data, also through the REST API.
+- Secrets from environment variables must start with `INGEST_`, so a
+  source can no longer send the worker's database password or
+  `SECRET_KEY` to an API.
+- Redirects are checked against `allowed_hosts` hop by hop, and
+  credentials are not sent to another host. Private, loopback and
+  link-local addresses must be listed in `allowed_hosts`.
+- Links to other objects and fields whose save does extra work are no
+  longer writable by default. Renaming objects that NetBox sorts by a
+  naturalized name (interfaces, for example) keeps the sort order right.
+- The object key field accepts only the model's own fields, custom fields
+  or one link to a name, slug or address.
+- Runs left "running" by a stopped worker are marked failed instead of
+  blocking later runs, and two workers can no longer both take the last
+  run slot.
 
 ## 0.1.0 (2026-11-09)
 

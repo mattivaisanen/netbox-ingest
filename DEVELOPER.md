@@ -41,8 +41,13 @@ imported any more (they fail quietly in the worker).
 
 1. `IngestJob` (NetBox `JobRunner`) calls `engine.execute(run)`.
 2. A PostgreSQL advisory lock per source (`pg_try_advisory_lock`) keeps a
-   source from running twice. `max_concurrent_runs` is a count of running
-   runs, checked after the lock.
+   source from running twice. Then the acting user is checked (see
+   Permissions). `max_concurrent_runs` is a count of running runs, taken
+   and acted on under a transaction lock (`pg_advisory_xact_lock(class, 0)`)
+   so two workers can't both take the last slot. Before counting, runs
+   still marked running whose source lock is free are marked failed: a live
+   run holds that lock until its database connection closes, so a free lock
+   means its worker died.
 3. Fetch: the lookup list first if there is one, then either the full
    record list (bulk) or, per mapping, one request per object (per object).
    Identical per-object requests across mappings are made once.
@@ -55,6 +60,47 @@ imported any more (they fail quietly in the worker).
    `select_for_update`, current values read with `values()`, the ownership
    rule applied, then one `UPDATE` per (field, value) group.
 7. Report rows are saved with one `bulk_create`; history is pruned.
+
+## Permissions
+
+`engine.acting_user(run)` is the run's user, or for scheduled runs (and
+runs whose user was deleted) `Source.owner`. `Source.owner` is set in
+`save()` of Source, Mapping and MappingField from NetBox's
+`current_request`, so it is always the last person who changed what the
+source writes; editing outside a request (shell, scripts) leaves it alone.
+`user_error()` skips the run when there is no owner, the owner is inactive
+or lacks `run_source`.
+
+Each mapping needs `change_<model>` for that user, and its queryset goes
+through `restrict(user, 'change')` before matching, so object permission
+constraints apply to bulk writes. Apply does the same with the applying
+user, reading the allowed IDs first (a constrained query may be `DISTINCT`,
+which `FOR UPDATE` refuses).
+
+`targets.BLOCKED_APPS` (users, auth, core, ...) can't be mapped: the form
+and the REST serializer leave them out of the choices, `Mapping.clean()`
+refuses them, and the engine skips them at run time for mappings saved
+earlier.
+
+The object key field is limited (`matching.object_key_error`) to the
+model's own fields, `custom_field_data__<name>`, or one link followed by
+`name`, `slug` or `address`. Any lookup path would combine with the match
+counts of dry runs and live tests into a way to read other models' fields.
+
+## Outbound requests
+
+`http.Client._send()` follows redirects itself (`allow_redirects=False`),
+up to `max_redirects`, and `check_host()` runs on every URL: first request,
+pages, token URL and each redirect hop. A hop to another (scheme, host,
+port) is sent with plain `requests.request()`, without the session's auth,
+headers or query parameters. 307/308 keep method and body.
+
+`check_host()` resolves the name and `host_error()` refuses any address
+that is not global unless an `allowed_hosts` entry (name pattern or IP
+network) matches it. Hosts are checked once per client. The name is
+resolved again by requests when it connects, so a DNS answer that changes
+in between is not caught; listing hosts in `allowed_hosts` is the strict
+setup.
 
 ## The ownership rule
 
@@ -80,13 +126,20 @@ would have written the same value.
 
 The plugin patches nothing in NetBox. It deliberately bypasses `save()`:
 
-- `QuerySet.update()` for model fields and foreign keys.
+- `QuerySet.update()` for model fields and, when `allow_foreign_keys` is
+  on, foreign keys. Foreign keys are off by default because `clean()` and
+  the cached fields `save()` maintains (components' `_site`, primary IP
+  checks) are skipped. `targets.SIDE_EFFECT_FIELDS` lists other fields
+  whose save does extra work; they are never writable.
+- A field with a `NaturalOrderingField` (`name` → `_name`) gets the
+  naturalized value in the same `UPDATE`, as its `pre_save()` would.
 - `jsonb_set()` on `custom_field_data` for custom fields, so other custom
   field values on the object are untouched even if they change at the same
   moment. The value is sent as JSON text and cast, because a SQL `NULL`
   would make `jsonb_set` return `NULL` for the whole column.
 - No change log, no `post_save` signals, no event rules or webhooks,
-  `last_updated` unchanged.
+  `last_updated` unchanged. Change approval (netbox-change-approval) never
+  sees the writes; runs log a warning when it is installed.
 - The global search index is refreshed explicitly with
   `search_backend.cache()` for written objects.
 
@@ -125,6 +178,8 @@ permission for a new one).
 ## Secrets
 
 `secrets.py`: Fernet with a key of SHA-256(`netbox-ingest:` + `SECRET_KEY`).
+`secret_env` names must start with `secret_env_prefix`, checked in
+`Source.clean()` and again in `get_secret()` for sources saved earlier.
 Forms and the API take the secret write-only. URLs in logs and reports have
 the query-string API key replaced by `***`.
 

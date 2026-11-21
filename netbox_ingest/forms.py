@@ -80,7 +80,9 @@ def _object_type_queryset():
     """Models users can map to: NetBox's and plugins' models with a list view."""
     from core.models import ObjectType
 
-    return ObjectType.objects.public().order_by('app_label', 'model')
+    from .targets import BLOCKED_APPS
+
+    return ObjectType.objects.public().exclude(app_label__in=BLOCKED_APPS).order_by('app_label', 'model')
 
 
 class MappingForm(forms.ModelForm):

@@ -1,4 +1,4 @@
-from django.contrib.contenttypes.models import ContentType
+from core.models import ObjectType
 from rest_framework import serializers
 
 from netbox.api.fields import ChoiceField, ContentTypeField
@@ -7,6 +7,7 @@ from netbox.api.serializers import ValidatedModelSerializer
 from ..choices import ItemStatusChoices, RunStatusChoices, TriggerChoices
 from ..models import Mapping, MappingField, Run, RunItem, Source
 from ..secrets import encrypt
+from ..targets import BLOCKED_APPS
 
 
 class SourceSerializer(ValidatedModelSerializer):
@@ -14,6 +15,8 @@ class SourceSerializer(ValidatedModelSerializer):
     #: Write only: the secret is never returned.
     secret = serializers.CharField(write_only=True, required=False, allow_blank=True, trim_whitespace=False)
     has_secret = serializers.BooleanField(read_only=True)
+    #: Whose permissions scheduled runs write with; set by saving.
+    owner = serializers.StringRelatedField(read_only=True)
     # The model's "url" (the API it calls) is "endpoint" here, since "url"
     # is NetBox's link to this object.
     endpoint = serializers.CharField(source='url', max_length=2000)
@@ -25,8 +28,8 @@ class SourceSerializer(ValidatedModelSerializer):
             'headers', 'format', 'records_path', 'verify_tls', 'timeout', 'auth_type', 'auth_username',
             'auth_name', 'token_url', 'oauth_scope', 'secret', 'secret_env', 'has_secret', 'pagination',
             'page_size', 'next_path', 'page_param', 'size_param', 'lookup_url', 'lookup_records_path',
-            'lookup_key_path', 'lookup_value_path', 'requests_per_second', 'concurrency', 'interval', 'created',
-            'last_updated',
+            'lookup_key_path', 'lookup_value_path', 'requests_per_second', 'concurrency', 'interval', 'owner',
+            'created', 'last_updated',
         )
         brief_fields = ('id', 'url', 'display', 'name', 'description')
 
@@ -43,7 +46,8 @@ class SourceSerializer(ValidatedModelSerializer):
 class MappingSerializer(ValidatedModelSerializer):
     url = serializers.HyperlinkedIdentityField(view_name='plugins-api:netbox_ingest-api:mapping-detail')
     source = serializers.PrimaryKeyRelatedField(queryset=Source.objects.all())
-    object_type = ContentTypeField(queryset=ContentType.objects.all())
+    # The same choice as the form: public NetBox and plugin models only.
+    object_type = ContentTypeField(queryset=ObjectType.objects.public().exclude(app_label__in=BLOCKED_APPS))
 
     class Meta:
         model = Mapping

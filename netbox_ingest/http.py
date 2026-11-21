@@ -6,9 +6,18 @@ pool. Every limit a source sets is capped by the administrator's settings:
 requests per second, parallel requests, timeout, response size and pages.
 Secrets never appear in logs or reports: URLs are shown with query values
 of the API key parameter replaced by "***".
+
+Every URL is checked before it is called (check_host): the first one, each
+page, the token URL and every redirect hop. Redirects are followed here, not
+by requests, so each hop is checked, and credentials are only sent again
+when the hop stays on the same scheme, host and port. Names are resolved and
+private, loopback and link-local addresses are refused unless an
+allowed_hosts entry matches them.
 """
 import fnmatch
+import ipaddress
 import json
+import socket
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -33,6 +42,37 @@ class FetchError(Exception):
         super().__init__(message)
         self.status = status
         self.token = token
+
+
+def _entry_matches(entry, host, address=None):
+    """True when an allowed_hosts entry (name pattern or IP network) covers host or address."""
+    entry = str(entry).strip().lower()
+    try:
+        network = ipaddress.ip_network(entry, strict=False)
+    except ValueError:
+        return fnmatch.fnmatch(host, entry)
+    return address is not None and address in network
+
+
+def host_error(host, addresses, allowed_hosts):
+    """
+    A message when host (resolving to addresses) may not be called, else ''.
+
+    - allowed_hosts set: the host name, or every address, must match an entry.
+    - Any address that is not public (private, loopback, link-local, ...)
+      must itself be matched by an entry, so an empty list allows public
+      hosts only.
+    """
+    def covered(address):
+        return any(_entry_matches(e, host, address) for e in allowed_hosts)
+
+    if allowed_hosts and not all(covered(a) for a in addresses):
+        return f'The host {host} is not in the administrator\'s allowed_hosts.'
+    for address in addresses:
+        if not address.is_global and not covered(address):
+            return (f'The host {host} is a private, loopback or link-local address ({address}). '
+                    f'The administrator must list it in allowed_hosts to allow it.')
+    return ''
 
 
 def _capped(value, limit, default=None):
@@ -84,6 +124,8 @@ class Client:
         self.max_retries = int(get_setting('max_retries'))
         self.max_pages = int(get_setting('max_pages'))
         self.allowed_hosts = list(get_setting('allowed_hosts') or [])
+        self.max_redirects = int(get_setting('max_redirects'))
+        self.checked_hosts = set()
         if source.auth_type == AuthTypeChoices.NONE:
             self.secret = ''
         else:
@@ -115,7 +157,8 @@ class Client:
         if self.source.oauth_scope:
             data['scope'] = self.source.oauth_scope
         self.check_host(self.source.token_url)
-        response = self.session.post(self.source.token_url, data=data, timeout=self.timeout)
+        # No redirects: the client secret is in the body.
+        response = self.session.post(self.source.token_url, data=data, timeout=self.timeout, allow_redirects=False)
         self._count(len(response.content))
         if response.status_code >= 400:
             raise FetchError(f'Token request failed: HTTP {response.status_code}',
@@ -137,12 +180,36 @@ class Client:
         return urlunsplit(parts._replace(query=urlencode(query)))
 
     def check_host(self, url):
+        """Raises FetchError unless url may be called (scheme, allowed_hosts, address)."""
         parts = urlsplit(url)
         if parts.scheme not in ('http', 'https'):
             raise FetchError(f'Only http and https URLs are allowed: {self.redact(url)}')
         host = (parts.hostname or '').lower()
-        if self.allowed_hosts and not any(fnmatch.fnmatch(host, p.lower()) for p in self.allowed_hosts):
-            raise FetchError(f'The host {host} is not in the administrator\'s allowed_hosts.')
+        if not host:
+            raise FetchError(f'The URL has no host: {self.redact(url)}')
+        # One check per host and run: per-object sources call the same host
+        # thousands of times.
+        if host in self.checked_hosts:
+            return
+        addresses = self.resolve(host, parts.port or (443 if parts.scheme == 'https' else 80))
+        message = host_error(host, addresses, self.allowed_hosts)
+        if message:
+            raise FetchError(message)
+        self.checked_hosts.add(host)
+
+    @staticmethod
+    def resolve(host, port):
+        """The IP addresses host resolves to (a literal address is itself)."""
+        try:
+            return [ipaddress.ip_address(host)]
+        except ValueError:
+            pass
+        try:
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except OSError as exc:
+            raise FetchError(f'The host {host} cannot be resolved: {exc}') from None
+        # Drop an IPv6 zone ("fe80::1%eth0") before parsing.
+        return list({ipaddress.ip_address(info[4][0].split('%')[0]) for info in infos})
 
     def _count(self, size, retry=False, error=False):
         with self.stats_lock:
@@ -172,10 +239,7 @@ class Client:
             if body is not None:
                 headers['Content-Type'] = 'application/json'
             try:
-                response = self.session.request(
-                    method, url, params=params, data=body.encode() if body is not None else None,
-                    headers=headers, timeout=self.timeout, stream=True, allow_redirects=True,
-                )
+                response = self._send(method, url, params, body, headers)
                 content = self._read(response)
             except requests.RequestException as exc:
                 self._count(0, error=True)
@@ -205,6 +269,47 @@ class Client:
                 raise FetchError(f'{self.redact(response.url)}: {exc}', status=status) from None
             response.size = len(content)
             return data, response
+
+    def _send(self, method, url, params, body, headers):
+        """
+        One request, following up to max_redirects redirects by hand. Each hop
+        is checked like the first URL. A hop to another scheme, host or port
+        gets no credentials: no auth, no API key header or parameter, none of
+        the source's own headers. 307 and 308 keep the method and body; other
+        redirects continue as GET without a body, as browsers do.
+        """
+        import requests
+
+        origin = _origin(url)
+        data = body.encode() if body is not None else None
+        for _hop in range(self.max_redirects + 1):
+            if _origin(url) == origin:
+                response = self.session.request(
+                    method, url, params=params, data=data, headers=headers, timeout=self.timeout,
+                    stream=True, allow_redirects=False,
+                )
+            else:
+                plain = {'User-Agent': USER_AGENT, 'Accept': 'application/json'}
+                if data is not None:
+                    plain['Content-Type'] = 'application/json'
+                response = requests.request(
+                    method, url, data=data, headers=plain, timeout=self.timeout, stream=True,
+                    allow_redirects=False, verify=self.source.verify_tls,
+                )
+            location = response.headers.get('Location')
+            if not response.is_redirect or not location:
+                return response
+            response.close()
+            url = urljoin(response.url, location)
+            self.check_host(url)
+            # The query (with an API key parameter) belongs to the first URL only.
+            params = None
+            if response.status_code not in (307, 308):
+                method, data = 'GET', None
+                headers = {k: v for k, v in headers.items() if k != 'Content-Type'}
+            if _origin(url) != origin:
+                headers = {}
+        raise FetchError(f'More than {self.max_redirects} redirects (max_redirects): {self.redact(url)}')
 
     @staticmethod
     def _retry_after(response, attempt):
@@ -295,6 +400,12 @@ class Client:
 
     def close(self):
         self.session.close()
+
+
+def _origin(url):
+    """(scheme, host, port) of url, the unit credentials are sent to."""
+    parts = urlsplit(url)
+    return parts.scheme, (parts.hostname or '').lower(), parts.port or (443 if parts.scheme == 'https' else 80)
 
 
 def render_template(text, values, for_json=False):
