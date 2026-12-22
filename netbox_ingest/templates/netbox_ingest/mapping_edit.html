@@ -1,7 +1,24 @@
 {% extends 'generic/object_edit.html' %}
+{% load i18n %}
+
+{% block form %}
+  {% include 'netbox_ingest/inc/folded_form.html' %}
+{% endblock form %}
+
+{% block buttons %}
+  {% if object.pk or not perms.netbox_ingest.add_mappingfield %}
+    {{ block.super }}
+  {% else %}
+    {# A new one is of no use alone, so the main button goes on to the next step. #}
+    <a href="{{ return_url }}" class="btn btn-outline-secondary">{% trans "Cancel" %}</a>
+    <button type="submit" name="_create" class="btn btn-outline-primary">{% trans "Create" %}</button>
+    <button type="submit" name="_next" class="btn btn-primary">{% trans "Create & Add Fields" %}</button>
+  {% endif %}
+{% endblock buttons %}
 
 {% block content %}
   {{ block.super }}
+  {% include 'netbox_ingest/inc/show_when.html' %}
   {% url 'plugins:netbox_ingest:mapping_livetest' as test_url %}
   {% include 'netbox_ingest/livetest/panel.html' with kind='object' %}
 {% endblock content %}

@@ -5,9 +5,18 @@
 
 {% block extra_controls %}
   {% if perms.netbox_ingest.add_mappingfield %}
-    <a href="{% url 'plugins:netbox_ingest:mappingfield_add' %}?mapping={{ object.pk }}&return_url={{ object.get_absolute_url }}" class="btn btn-primary">
+    <a href="{% url 'plugins:netbox_ingest:mappingfield_add' %}?mapping={{ object.pk }}&return_url={{ object.get_absolute_url }}" class="btn {% if can_run %}btn-outline-primary{% else %}btn-primary{% endif %}">
       <i class="mdi mdi-plus-thick"></i> {% trans "Add Field" %}
     </a>
+  {% endif %}
+  {% if can_run %}
+    <form action="{% url 'plugins:netbox_ingest:source_run' pk=object.source_id %}" method="post" class="d-inline">
+      {% csrf_token %}
+      <input type="hidden" name="dry_run" value="true">
+      <button type="submit" class="btn btn-primary" title="{% trans 'Show what the source would write. Nothing is written.' %}">
+        <i class="mdi mdi-eye-outline"></i> {% trans "Dry Run" %}
+      </button>
+    </form>
   {% endif %}
 {% endblock %}
 

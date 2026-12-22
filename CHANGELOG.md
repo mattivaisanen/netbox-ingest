@@ -13,6 +13,8 @@ New:
 - Wrong values in `PLUGINS_CONFIG` give a warning in commands such as
   `migrate`, and a safe value is used instead.
 - Each source shows whose permissions it writes with ("Writes as").
+- **Create & Add Mapping** and **Create & Add Fields** lead from a new source
+  to its mapping and fields. The mapping's page has a **Dry Run** button.
 
 Changed:
 
@@ -39,6 +41,12 @@ Changed:
 - On a source's page, Run Now has the main button color and Dry Run is
   outlined. Skipped runs and values are gray instead of orange.
 - Needs Python 3.12, as NetBox 4.7 does.
+- The source, mapping and field forms show only the settings that the choices
+  made need. Rarely used ones are behind a heading that opens on click.
+- The NetBox field of a mapping is picked from a list of the fields that can
+  be written.
+- A run's page refreshes by itself when the run is done.
+- An empty list of sources says what a source is for.
 
 Fixed:
 

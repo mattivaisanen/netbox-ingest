@@ -22,6 +22,7 @@ class SourceTable(NetBoxTable):
 
     class Meta(NetBoxTable.Meta):
         model = Source
+        empty_text = _('No sources found. A source is an API whose values are copied into NetBox fields.')
         fields = ('pk', 'id', 'name', 'enabled', 'fetch_mode', 'url', 'auth_type', 'pagination', 'mappings',
                   'interval', 'description', 'created', 'last_updated')
         default_columns = ('pk', 'name', 'enabled', 'fetch_mode', 'url', 'mappings', 'interval')
