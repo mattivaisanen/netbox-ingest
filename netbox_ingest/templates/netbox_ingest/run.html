@@ -50,6 +50,7 @@
         <p class="text-muted small mt-3 mb-0">
           {% blocktrans with m=matched u=unchanged %}{{ m }} objects matched; {{ u }} field values were already up to date (not listed).{% endblocktrans %}
           {% if object.dry_run and not object.applied %}{% trans "Nothing was written: apply to write the planned values." %}{% endif %}
+          {% if hidden %}{% blocktrans with n=hidden %}{{ n }} rows are not shown: they are about objects you may not view.{% endblocktrans %}{% endif %}
         </p>
       </div>
     </div>

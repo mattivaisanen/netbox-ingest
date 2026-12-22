@@ -4,24 +4,25 @@ Calling a source's API: authentication, limits, retries and paging.
 Uses "requests" (installed with NetBox) and the standard library's thread
 pool. Every limit a source sets is capped by the administrator's settings:
 requests per second, parallel requests, timeout, response size and pages.
-Secrets never appear in logs or reports: URLs are shown with query values
-of the API key parameter replaced by "***".
+Secrets never appear in logs or reports: they are replaced by "***" in every
+URL and error message (redact() and scrub()).
 
 Every URL is checked before it is called (check_host): the first one, each
 page, the token URL and every redirect hop. Redirects are followed here, not
-by requests, so each hop is checked, and credentials are only sent again
-when the hop stays on the same scheme, host and port. Names are resolved and
-private, loopback and link-local addresses are refused unless an
-allowed_hosts entry matches them.
+by requests, so each hop is checked. Credentials only go to the scheme, host
+and port of the configured URL; pages and redirects elsewhere get none.
+Names are resolved, and private, loopback and link-local addresses are
+refused unless an allowed_hosts entry matches them.
 """
 import fnmatch
 import ipaddress
 import json
+import re
 import socket
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, quote_plus, urlencode, urljoin, urlsplit, urlunsplit
 
 from . import jsonpath, parsers
 from .choices import AuthTypeChoices, HttpMethodChoices, PaginationChoices
@@ -29,6 +30,9 @@ from .secrets import get_secret
 from .settings import get_setting
 
 USER_AGENT = 'netbox-ingest'
+
+#: Characters URL parsers disagree about; a URL with one is never called.
+AMBIGUOUS_URL = re.compile(r'[\\\x00-\x1f\x7f]')
 
 
 class FetchError(Exception):
@@ -179,8 +183,22 @@ class Client:
         query = [(k, '***' if k == self.source.auth_name else v) for k, v in parse_qsl(parts.query, True)]
         return urlunsplit(parts._replace(query=urlencode(query)))
 
+    def scrub(self, text):
+        """text without the secret or OAuth2 token, also in their URL-encoded forms."""
+        text = str(text)
+        for secret in (self.secret, self.token):
+            for value in {secret, secret.strip()} if secret else ():
+                # Longest first, so an encoded form is not left half replaced.
+                for form in sorted({value, quote(value), quote(value, safe=''), quote_plus(value)},
+                                   key=len, reverse=True):
+                    if form:
+                        text = text.replace(form, '***')
+        return text
+
     def check_host(self, url):
         """Raises FetchError unless url may be called (scheme, allowed_hosts, address)."""
+        if AMBIGUOUS_URL.search(url):
+            raise FetchError('The URL has a backslash or control character.')
         parts = urlsplit(url)
         if parts.scheme not in ('http', 'https'):
             raise FetchError(f'Only http and https URLs are allowed: {self.redact(url)}')
@@ -220,12 +238,21 @@ class Client:
 
     # Requests
 
-    def request(self, url, params=None, body=None):
+    def request(self, url, params=None, body=None, origin=None):
         """
         One request: returns (parsed data, response). Retries 429 and 5xx
         (honouring Retry-After up to a minute), refreshes an OAuth2 token
-        once on 401. Raises FetchError.
+        once on 401. Raises FetchError, whose message never has the secret.
+
+        origin is where credentials may go (see origin_of()); by default the
+        origin of url itself.
         """
+        try:
+            return self._request(url, params, body, origin or origin_of(url))
+        except FetchError as exc:
+            raise FetchError(self.scrub(exc), status=exc.status, token=exc.token) from None
+
+    def _request(self, url, params, body, origin):
         import requests
 
         self.check_host(url)
@@ -239,7 +266,7 @@ class Client:
             if body is not None:
                 headers['Content-Type'] = 'application/json'
             try:
-                response = self._send(method, url, params, body, headers)
+                response = self._send(method, url, params, body, headers, origin)
                 content = self._read(response)
             except requests.RequestException as exc:
                 self._count(0, error=True)
@@ -270,20 +297,19 @@ class Client:
             response.size = len(content)
             return data, response
 
-    def _send(self, method, url, params, body, headers):
+    def _send(self, method, url, params, body, headers, origin):
         """
         One request, following up to max_redirects redirects by hand. Each hop
-        is checked like the first URL. A hop to another scheme, host or port
-        gets no credentials: no auth, no API key header or parameter, none of
+        is checked like the first URL. A URL outside origin (scheme, host and
+        port) gets no credentials: no auth, no API key header or parameter, none of
         the source's own headers. 307 and 308 keep the method and body; other
         redirects continue as GET without a body, as browsers do.
         """
         import requests
 
-        origin = _origin(url)
         data = body.encode() if body is not None else None
         for _hop in range(self.max_redirects + 1):
-            if _origin(url) == origin:
+            if origin_of(url) == origin:
                 response = self.session.request(
                     method, url, params=params, data=data, headers=headers, timeout=self.timeout,
                     stream=True, allow_redirects=False,
@@ -293,7 +319,7 @@ class Client:
                 if data is not None:
                     plain['Content-Type'] = 'application/json'
                 response = requests.request(
-                    method, url, data=data, headers=plain, timeout=self.timeout, stream=True,
+                    method, url, params=params, data=data, headers=plain, timeout=self.timeout, stream=True,
                     allow_redirects=False, verify=self.source.verify_tls,
                 )
             location = response.headers.get('Location')
@@ -307,7 +333,7 @@ class Client:
             if response.status_code not in (307, 308):
                 method, data = 'GET', None
                 headers = {k: v for k, v in headers.items() if k != 'Content-Type'}
-            if _origin(url) != origin:
+            if origin_of(url) != origin:
                 headers = {}
         raise FetchError(f'More than {self.max_redirects} redirects (max_redirects): {self.redact(url)}')
 
@@ -344,8 +370,10 @@ class Client:
         """
         Every record from url, following the source's pagination up to
         max_pages. log(level, message) is told when paging stops early.
+        The API names the next page, so credentials stay with url's origin.
         """
         source = self.source
+        origin = origin_of(url)
         kind = source.pagination
         params, records = {}, []
         page = 1 if kind == PaginationChoices.PAGE else 0
@@ -354,7 +382,7 @@ class Client:
             if source.size_param and source.page_size:
                 params[source.size_param] = source.page_size
         for _number in range(self.max_pages):
-            data, response = self.request(url, params=params or None, body=body)
+            data, response = self.request(url, params=params or None, body=body, origin=origin)
             batch = self.records_of(data, records_path)
             records.extend(batch)
             with self.stats_lock:
@@ -402,10 +430,15 @@ class Client:
         self.session.close()
 
 
-def _origin(url):
+def origin_of(url):
     """(scheme, host, port) of url, the unit credentials are sent to."""
-    parts = urlsplit(url)
-    return parts.scheme, (parts.hostname or '').lower(), parts.port or (443 if parts.scheme == 'https' else 80)
+    try:
+        parts = urlsplit(url)
+        port = parts.port or (443 if parts.scheme == 'https' else 80)
+    except ValueError:
+        # Not a usable URL (or a placeholder in the port): only equal to itself.
+        return '', url, 0
+    return parts.scheme, (parts.hostname or '').lower(), port
 
 
 def render_template(text, values, for_json=False):
@@ -413,8 +446,6 @@ def render_template(text, values, for_json=False):
     Fills {key}, {lookup} and {pk} in a URL (URL-encoded) or JSON body
     (JSON-escaped). Other braces are left as they are.
     """
-    from urllib.parse import quote
-
     for name, value in values.items():
         value = '' if value is None else str(value)
         value = json.dumps(value)[1:-1] if for_json else quote(value, safe='')

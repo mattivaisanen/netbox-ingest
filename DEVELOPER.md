@@ -58,8 +58,21 @@ imported any more (they fail quietly in the worker).
    `validate`). Invalid values are reported, never written.
 6. Compare and write in chunks of 500 objects: rows locked with
    `select_for_update`, current values read with `values()`, the ownership
-   rule applied, then one `UPDATE` per (field, value) group.
+   rule applied, unique values checked (below), then one `UPDATE` per
+   (field, value) group. The chunk's report rows are added once it is
+   saved.
 7. Report rows are saved with one `bulk_create`; history is pruned.
+
+Every job is queued with the `job_timeout` setting (`IngestJob.enqueue()`,
+which NetBox also uses to schedule the next occurrence). A failed run raises
+`JobFailed`. NetBox only notifies a job's user, so a schedule gets the
+source's owner as its user, updated on every run.
+
+Unique values: `Target.holders()` finds objects that already have a value,
+for unique model fields and for custom fields marked unique, which have no
+database constraint. Dry runs check the same. Unique combinations of fields
+are left to the database: a refused group is written again one object at a
+time, each in its own savepoint, and only the refused objects are reported.
 
 ## Permissions
 
@@ -69,7 +82,11 @@ runs whose user was deleted) `Source.owner`. `Source.owner` is set in
 `current_request`, so it is always the last person who changed what the
 source writes; editing outside a request (shell, scripts) leaves it alone.
 `user_error()` skips the run when there is no owner, the owner is inactive
-or lacks `run_source`.
+or lacks `run_source` for this source. `engine.may_run()` is the one check
+of `run_source` for a saved source, used by the views, the API and the job.
+
+`Run.visible_items(user)` limits a report to objects the reader may view.
+Rows are left out whole, so searching or sorting reveals nothing about them.
 
 Each mapping needs `change_<model>` for that user, and its queryset goes
 through `restrict(user, 'change')` before matching, so object permission
@@ -93,7 +110,11 @@ counts of dry runs and live tests into a way to read other models' fields.
 up to `max_redirects`, and `check_host()` runs on every URL: first request,
 pages, token URL and each redirect hop. A hop to another (scheme, host,
 port) is sent with plain `requests.request()`, without the session's auth,
-headers or query parameters. 307/308 keep method and body.
+headers or query parameters. 307/308 keep method and body. `fetch_all()`
+passes the origin of its first URL along, so a next page on another origin
+is treated the same way. The lookup URL is its own origin.
+
+`Client.scrub()` removes the secret and token from every `FetchError`.
 
 `check_host()` resolves the name and `host_error()` refuses any address
 that is not global unless an `allowed_hosts` entry (name pattern or IP
@@ -130,7 +151,9 @@ The plugin patches nothing in NetBox. It deliberately bypasses `save()`:
   on, foreign keys. Foreign keys are off by default because `clean()` and
   the cached fields `save()` maintains (components' `_site`, primary IP
   checks) are skipped. `targets.SIDE_EFFECT_FIELDS` lists other fields
-  whose save does extra work; they are never writable.
+  whose save does extra work; they are never writable. Neither are
+  measurements with an `_abs_` field (`_has_absolute()`) or the rack type
+  fields that racks copy.
 - A field with a `NaturalOrderingField` (`name` → `_name`) gets the
   naturalized value in the same `UPDATE`, as its `pre_save()` would.
 - `jsonb_set()` on `custom_field_data` for custom fields, so other custom
@@ -180,7 +203,8 @@ permission for a new one).
 `secrets.py`: Fernet with a key of SHA-256(`netbox-ingest:` + `SECRET_KEY`).
 `secret_env` names must start with `secret_env_prefix`, checked in
 `Source.clean()` and again in `get_secret()` for sources saved earlier.
-Forms and the API take the secret write-only. URLs in logs and reports have
+Forms and the API take the secret write-only, and store it before
+`Source.clean()`, which refuses a new origin with an unchanged secret. URLs in logs and reports have
 the query-string API key replaced by `***`.
 
 ## Tests

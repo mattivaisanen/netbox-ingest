@@ -24,13 +24,13 @@ import time
 from collections import defaultdict
 
 from django.contrib.contenttypes.models import ContentType
-from django.db import connection, transaction
+from django.db import DataError, IntegrityError, connection, transaction
 from django.db.models import Q
 from django.utils import timezone
 
 from . import http, jsonpath, matching, targets, transforms
 from .choices import FetchModeChoices, ItemStatusChoices as S, RunStatusChoices, TriggerChoices
-from .models import Run, RunItem, WrittenValue
+from .models import Run, RunItem, Source, WrittenValue
 from .secrets import SecretError
 from .settings import get_setting
 
@@ -43,6 +43,9 @@ LOCK_CLASS = 0x1A6E57
 #: Second key of the lock taken while counting running runs. Source IDs start
 #: at 1, so 0 never collides with a source's lock.
 SLOT_LOCK = 0
+
+TAKEN = 'Another object already has this value, and it must be unique.'
+REFUSED = 'The database refused this value: it breaks a rule of the model, such as a unique combination of fields.'
 
 UNCHANGED = 'unchanged'
 WRITE = 'write'
@@ -153,6 +156,11 @@ def acting_user(run):
     return run.user
 
 
+def may_run(user, source):
+    """True when user has run_source for this source, permission constraints included."""
+    return Source.objects.restrict(user, 'run').filter(pk=source.pk).exists()
+
+
 def user_error(user, source):
     """A message when user may not run source at all, else ''."""
     if user is None:
@@ -160,8 +168,8 @@ def user_error(user, source):
                 'its runs write with that person\'s permissions.')
     if not user.is_active:
         return f'The source\'s owner {user} is no longer active. Save the source to take it over.'
-    if not user.has_perm('netbox_ingest.run_source'):
-        return f'{user} may no longer run sources (netbox_ingest.run_source).'
+    if not may_run(user, source):
+        return f'{user} may not run this source (netbox_ingest.run_source).'
     return ''
 
 
@@ -245,7 +253,8 @@ def execute(run):
         except (RunError, http.FetchError, SecretError, matching.FilterError) as exc:
             status, error = RunStatusChoices.FAILED, str(exc)
         except Exception as exc:  # noqa: BLE001 - recorded on the run, then re-raised for the job log
-            _finish(run, report, RunStatusChoices.FAILED, f'{exc.__class__.__name__}: {exc}')
+            text = f'{exc.__class__.__name__}: {exc}'
+            _finish(run, report, RunStatusChoices.FAILED, client.scrub(text) if client is not None else text)
             raise
         finally:
             if client is not None:
@@ -484,14 +493,53 @@ def _desired_values(mapping, object_type, resolved, matched, report):
     return desired
 
 
+def _taken(target, wanted, planned):
+    """
+    The objects of wanted ({pk: value}) that can't get their value because
+    another object has it, or gets it first. planned ({value key: pk}) is
+    filled with the values given out so far in this run.
+    """
+    # Empty values never collide, except an empty text in a required field.
+    wanted = {pk: value for pk, value in wanted.items()
+              if value is not None and not (target.kind == 'cf' and targets.is_empty(value))}
+    holders = target.holders(list(wanted.values())) if wanted else {}
+    taken = set()
+    for pk, value in wanted.items():
+        key = targets.value_key(value)
+        if holders.get(key, set()) - {pk} or planned.setdefault(key, pk) != pk:
+            taken.add(pk)
+    return taken
+
+
+def _update(target, model, pks, value):
+    """
+    Writes value into the objects pks and returns the ones the database
+    refused. Unique combinations of fields are only known to the database,
+    so a refused group is written again one object at a time.
+    """
+    try:
+        with transaction.atomic():
+            target.update(model.objects.filter(pk__in=pks), value)
+        return set()
+    except (IntegrityError, DataError):
+        if len(pks) == 1:
+            return set(pks)
+    return set().union(*(_update(target, model, [pk], value) for pk in pks))
+
+
 def _write(run, mapping, model, object_type, resolved, desired, report):
-    """Compares with NetBox and writes (or plans) in chunks."""
+    """
+    Compares with NetBox and writes (or plans) in chunks. A chunk's report
+    rows are added once it is saved, so "written" always means written.
+    """
     by_target = {field.target: (field, target) for field, target in resolved}
     columns = sorted({c for _field, target in resolved for c in target.columns})
     pks = list(desired)
     written_pks = set()
+    planned = defaultdict(dict)  # target -> {value key: pk}, for unique fields
     for start in range(0, len(pks), CHUNK):
         chunk = pks[start:start + CHUNK]
+        lines = {}  # (pk, target) -> (status, report row)
         with transaction.atomic():
             rows = model.objects.filter(pk__in=chunk)
             if not run.dry_run:
@@ -501,8 +549,8 @@ def _write(run, mapping, model, object_type, resolved, desired, report):
                 (w.object_id, w.target): w for w in WrittenValue.objects.filter(
                     object_type=object_type, object_id__in=chunk, target__in=list(by_target))
             }
-            writes = {}  # (target, value as JSON) -> (value, [pk])
-            ownership = []
+            wanted = defaultdict(dict)  # target -> {pk: value}
+            ownership = {}  # (pk, target) -> value
             for pk in chunk:
                 row = rows.get(pk)
                 if row is None:
@@ -515,26 +563,41 @@ def _write(run, mapping, model, object_type, resolved, desired, report):
                     common = dict(mapping=mapping, object_type=object_type, object_id=pk, target=name,
                                   old=targets.jsonable(current), new=targets.jsonable(new), message=message)
                     if outcome == UNCHANGED:
-                        report.counts[UNCHANGED] += 1
+                        lines[pk, name] = (UNCHANGED, common)
                         # Same value: the plugin now answers for it, so later
                         # API changes can update it.
                         if written is None and not run.dry_run and not targets.is_empty(new):
-                            ownership.append((pk, name, new))
+                            ownership[pk, name] = new
                     elif outcome == WRITE:
-                        if run.dry_run:
-                            report.add(S.PLANNED, **common)
-                        else:
-                            report.add(S.WRITTEN, **common)
-                            slot = writes.setdefault((name, json.dumps(targets.jsonable(new), sort_keys=True)),
-                                                     (new, []))
-                            slot[1].append(pk)
-                            ownership.append((pk, name, new))
+                        lines[pk, name] = (S.PLANNED if run.dry_run else S.WRITTEN, common)
+                        wanted[name][pk] = new
                     else:
-                        report.add(outcome, **common)
-            for (name, _key), (value, write_pks) in writes.items():
-                by_target[name][1].update(model.objects.filter(pk__in=write_pks), value)
-                written_pks.update(write_pks)
-            _own(ownership, object_type, mapping, run)
+                        lines[pk, name] = (outcome, common)
+
+            chunk_pks = set()
+            for name, values in wanted.items():
+                target = by_target[name][1]
+                refused = {pk: TAKEN for pk in _taken(target, values, planned[name])} if target.unique else {}
+                if not run.dry_run:
+                    groups = {}  # value key -> (value, [pk])
+                    for pk, value in values.items():
+                        if pk not in refused:
+                            groups.setdefault(targets.value_key(value), (value, []))[1].append(pk)
+                    for value, group in groups.values():
+                        refused.update((pk, REFUSED) for pk in _update(target, model, group, value))
+                    done = values.keys() - refused.keys()
+                    chunk_pks.update(done)
+                    ownership.update({(pk, name): values[pk] for pk in done})
+                for pk, message in refused.items():
+                    lines[pk, name] = (S.INVALID, {**lines[pk, name][1], 'message': message})
+            _own([(pk, name, value) for (pk, name), value in ownership.items()], object_type, mapping, run)
+
+        written_pks.update(chunk_pks)
+        for status, line in lines.values():
+            if status == UNCHANGED:
+                report.counts[UNCHANGED] += 1
+            else:
+                report.add(status, **line)
     if written_pks:
         _reindex(model, written_pks)
 
@@ -658,9 +721,16 @@ def _apply_items(run, items, counts, user):
                         item.status, item.message = S.INVALID, '; '.join(exc.messages)[:500]
                         counts[item.status] += 1
                         continue
-                    target.update(model.objects.filter(pk=item.object_id), value)
-                    written.add(item.object_id)
-                    item.status = S.WRITTEN
+                    if target.unique and _taken(target, {item.object_id: value}, {}):
+                        item.status, item.message = S.INVALID, TAKEN
+                    elif _update(target, model, [item.object_id], value):
+                        item.status, item.message = S.INVALID, REFUSED
+                    else:
+                        item.status = S.WRITTEN
+                        written.add(item.object_id)
+                    if item.status == S.INVALID:
+                        counts[item.status] += 1
+                        continue
                 else:
                     item.status = S.STALE
                     item.message = 'Changed in NetBox after the dry run; left alone.'

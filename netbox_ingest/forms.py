@@ -16,8 +16,7 @@ class SourceForm(forms.ModelForm):
     secret = forms.CharField(
         label=_('Secret'), required=False, strip=False,
         widget=forms.PasswordInput(attrs={'autocomplete': 'new-password'}, render_value=False),
-        help_text=_('Password, token, API key or client secret. Stored encrypted and never shown again; '
-                    'leave empty to keep the current one.'),
+        help_text=_('Password, token, API key or client secret. Stored encrypted and never shown again.'),
     )
     clear_secret = forms.BooleanField(label=_('Remove the stored secret'), required=False)
     format = forms.ChoiceField(label=_('Format'), choices=parsers.choices, initial='json')
@@ -51,7 +50,8 @@ class SourceForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         if self.instance.pk and self.instance.secret_ciphertext:
-            self.fields['secret'].help_text = _('A secret is stored. Leave empty to keep it.')
+            self.fields['secret'].help_text = _(
+                'A secret is stored. Leave empty to keep it. Enter it again when a URL changes to another host.')
         else:
             del self.fields['clear_secret']
         # Show what applies when a limit is left empty.
@@ -65,15 +65,14 @@ class SourceForm(forms.ModelForm):
     def clean_headers(self):
         return self.cleaned_data.get('headers') or {}
 
-    def save(self, commit=True):
-        source = super().save(commit=False)
+    def clean(self):
+        super().clean()
+        # Set before Source.clean(), which checks that a new host gets a new secret.
         if self.cleaned_data.get('secret'):
-            source.secret_ciphertext = encrypt(self.cleaned_data['secret'])
+            self.instance.secret_ciphertext = encrypt(self.cleaned_data['secret'])
         elif self.cleaned_data.get('clear_secret'):
-            source.secret_ciphertext = ''
-        if commit:
-            source.save()
-        return source
+            self.instance.secret_ciphertext = ''
+        return self.cleaned_data
 
 
 def _object_type_queryset():

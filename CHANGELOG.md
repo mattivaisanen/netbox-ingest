@@ -13,6 +13,7 @@ New:
 - The source Test page also shows the response size and content type, and
   says when nothing is found at the records path.
 - Each source shows whose permissions it writes with ("Writes as").
+- Setting `job_timeout`: how long one run may take, one hour by default.
 - Settings `max_redirects`, `secret_env_prefix` and `allow_foreign_keys`;
   `allowed_hosts` also takes IP networks.
 
@@ -24,9 +25,7 @@ Fixed:
   skipped when that person may no longer run sources.
 - Mappings can no longer target users, permissions, tokens or NetBox's own
   system data, also through the REST API.
-- Secrets from environment variables must start with `INGEST_`, so a
-  source can no longer send the worker's database password or
-  `SECRET_KEY` to an API.
+- Secrets from environment variables must start with `INGEST_`.
 - Redirects are checked against `allowed_hosts` hop by hop, and
   credentials are not sent to another host. Private, loopback and
   link-local addresses must be listed in `allowed_hosts`.
@@ -38,6 +37,23 @@ Fixed:
 - Runs left "running" by a stopped worker are marked failed instead of
   blocking later runs, and two workers can no longer both take the last
   run slot.
+- Decimal fields, such as a site's latitude, keep updating after the first
+  write, and values are rounded to what the field stores.
+- Long runs are no longer stopped after NetBox's default five minutes.
+- A failed run also marks its NetBox job as failed, and the owner of a
+  scheduled source is notified.
+- A value that must be unique and is already taken is reported for that
+  object; the other objects are still written. Custom fields marked "must
+  be unique" are checked too.
+- Run reports only say "written" for values that were saved.
+- Fields from which NetBox calculates other values (a cable's length, a
+  device type's weight, a power feed's voltage and similar) can no longer
+  be written, so those values stay right.
+- Credentials are only sent to the scheme, host and port of the URL they
+  are set up for, also when following pages, and never appear in reports.
+- Permissions to run only some sources are respected.
+- Pointing a source at a new host asks for the stored secret again.
+- Run reports leave out rows about objects the reader may not view.
 
 ## 0.1.0 (2026-11-09)
 

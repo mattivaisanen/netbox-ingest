@@ -4,19 +4,25 @@ replaced by canned responses; nothing leaves the machine.
 """
 import ipaddress
 import os
+import uuid
 from unittest import mock
 
+import requests
 from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
+from django.core.exceptions import ValidationError
+from django.db import IntegrityError
 from django.test import SimpleTestCase, TestCase
 
-from core.models import ObjectType
-from dcim.models import Site
+from core.exceptions import JobFailed
+from core.models import Job, ObjectType
+from dcim.models import Cable, PowerFeed, Site
+from extras.models import CustomField
 from users.models import ObjectPermission
 
-from netbox_ingest import engine, http, jsonpath, livetest, matching, secrets, targets
+from netbox_ingest import engine, http, jobs, jsonpath, livetest, matching, secrets, targets
 from netbox_ingest.choices import (
-    AuthTypeChoices, ItemStatusChoices as S, RunStatusChoices, TransformChoices, TriggerChoices,
+    AuthTypeChoices, ItemStatusChoices as S, PaginationChoices, RunStatusChoices, TransformChoices, TriggerChoices,
 )
 from netbox_ingest.models import Mapping, MappingField, Run, Source, WrittenValue
 
@@ -30,7 +36,7 @@ class FakeResponse:
 
 def serve(records):
     """Patches the HTTP client to answer every request with {"items": records}."""
-    def request(client, url, params=None, body=None):
+    def request(client, url, params=None, body=None, origin=None):
         client.stats['requests'] += 1
         return {'items': records}, FakeResponse(url)
 
@@ -171,6 +177,89 @@ class RunTests(TestCase):
         stale.refresh_from_db()
         self.assertEqual(stale.status, RunStatusChoices.FAILED)
 
+    def add_field(self, target, value_path, **fields):
+        return MappingField.objects.create(mapping=self.mapping, target=target, value_path=value_path, **fields)
+
+    def test_decimal_keeps_updating(self):
+        """The database returns 61.500000 for the 61.5 that was written."""
+        self.add_field('latitude', 'lat')
+        for value in (61.5, 61.5, 62.123456789):
+            run = self.run_source([{'site': 'alpha', 'lat': value}])
+            self.assertFalse(run.items.filter(status__in=(S.EDITED, S.INVALID)).exists())
+        self.alpha.refresh_from_db()
+        self.assertEqual(str(self.alpha.latitude), '62.123457')
+
+    def test_duplicates_leave_the_rest_written(self):
+        """A taken value is reported; the other objects are still written."""
+        field = CustomField.objects.create(name='asset', type='text', unique=True)
+        field.object_types.set([ObjectType.objects.get_for_model(Site)])
+        self.add_field('cf_asset', 'asset')
+        self.add_field('slug', 'slug', overwrite_foreign=True)
+        records = [{'site': 'alpha', 'slug': 'beta', 'asset': 'A1'}, {'site': 'gamma', 'slug': 'new', 'asset': 'A1'}]
+
+        # The dry run already says so.
+        run = self.run_source(records, dry_run=True)
+        self.assertEqual(set(run.items.filter(status=S.INVALID).values_list('object_repr', 'target')),
+                         {('Alpha', 'slug'), ('Gamma', 'cf_asset')})
+        run = self.run_source(records)
+        self.assertEqual(run.status, RunStatusChoices.COMPLETED)
+        self.assertEqual(set(run.items.filter(status=S.WRITTEN).values_list('object_repr', 'target')),
+                         {('Alpha', 'cf_asset'), ('Gamma', 'slug')})
+        self.assertFalse(WrittenValue.objects.filter(object_id=self.alpha.pk, target='slug').exists())
+
+    def test_database_refusal_is_reported(self):
+        """A rule only the database knows fails one object, not the run."""
+        def update(target, queryset, value):
+            if queryset.filter(pk=self.alpha.pk).exists():
+                raise IntegrityError
+            return queryset.update(description=value)
+
+        with mock.patch.object(targets.ModelFieldTarget, 'update', update):
+            run = self.run_source([{'site': 'alpha', 'state': 1}, {'site': 'gamma', 'state': 1}])
+        self.assertEqual(self.statuses(run), {
+            ('Alpha', S.INVALID), ('Beta', S.NO_DATA), ('Gamma', S.WRITTEN),
+        })
+
+    def test_permission_constraints(self):
+        """Running is limited to the allowed sources, a report to the viewable objects."""
+        user = get_user_model().objects.create_user(username='reader')
+        for model, actions, constraints in (
+            (Source, ['view', 'run'], {'name': 'another'}), (Run, ['view'], None),
+            (Site, ['view', 'change'], {'name': 'Alpha'}),
+        ):
+            permission = ObjectPermission.objects.create(name=str(model), actions=actions, constraints=constraints)
+            permission.object_types.set([ObjectType.objects.get_for_model(model)])
+            permission.users.add(user)
+        self.assertFalse(engine.may_run(user, self.source))
+        self.assertEqual(self.run_source([], user=user).status, RunStatusChoices.SKIPPED)
+
+        run = self.run_source([{'site': 'alpha', 'state': 1}, {'site': 'gamma', 'state': 1}])
+        self.assertEqual({item.object_repr for item in run.visible_items(user)}, {'Alpha'})
+        self.client.force_login(user)
+        page = self.client.get(run.get_absolute_url())
+        self.assertContains(page, 'Alpha')
+        self.assertNotContains(page, 'Gamma')
+
+    def test_failed_schedule_fails_its_job(self):
+        """NetBox notifies the owner only of a failed job that has a user."""
+        Source.objects.filter(pk=self.source.pk).update(interval=60)
+        job = Job(name='x', job_id=uuid.uuid4(), interval=60)
+        error = http.FetchError('HTTP 401', status=401)
+        with mock.patch('netbox_ingest.http.Client.request', side_effect=error), self.assertRaises(JobFailed):
+            jobs.IngestJob(job).run(source_id=self.source.pk)
+        self.assertEqual((job.user, job.error), (self.admin, 'HTTP 401'))
+
+    def test_new_host_needs_the_secret_again(self):
+        self.source.secret_ciphertext = secrets.encrypt('s3cret')
+        self.source.save()
+        self.source.url = 'https://api.invalid/other'
+        self.source.clean()
+        self.source.url = 'https://elsewhere.invalid/sites'
+        with self.assertRaises(ValidationError):
+            self.source.clean()
+        self.source.secret_ciphertext = secrets.encrypt('s3cret')
+        self.source.clean()
+
 
 class LiveTestTests(TestCase):
     """Live tests from the forms: clear verdicts, and never a write."""
@@ -187,7 +276,7 @@ class LiveTestTests(TestCase):
 
     def answer(self, with_token, without_token):
         """Patches requests: the HTTP status with and without credentials (None = 200)."""
-        def request(client, url, params=None, body=None):
+        def request(client, url, params=None, body=None, origin=None):
             status = with_token if client.source.auth_type != AuthTypeChoices.NONE else without_token
             if status:
                 raise http.FetchError(f'HTTP {status}', status=status)
@@ -271,9 +360,9 @@ class FakeHttpResponse:
 class RedirectTests(TestCase):
     """Redirects are checked hop by hop and never carry credentials to another host."""
 
-    def client(self):
-        source = Source(name='redirect', url='https://api.example.com/items', auth_type=AuthTypeChoices.HEADER,
-                        auth_name='X-Api-Key')
+    def api_client(self, **fields):
+        source = Source(name='redirect', url='https://api.example.com/items',
+                        **{'auth_type': AuthTypeChoices.HEADER, 'auth_name': 'X-Api-Key', **fields})
         client = http.Client(source, secret='s3cret')
         client.max_retries = 0
         return client
@@ -285,7 +374,7 @@ class RedirectTests(TestCase):
             return [ipaddress.ip_address('93.184.216.34')]
 
     def test_cross_host_redirect_drops_credentials(self):
-        client = self.client()
+        client = self.api_client()
         first = FakeHttpResponse('https://api.example.com/items', 302, 'https://cdn.example.net/items')
         final = FakeHttpResponse('https://cdn.example.net/items')
         with mock.patch.object(http.Client, 'resolve', staticmethod(self.public)), \
@@ -298,7 +387,7 @@ class RedirectTests(TestCase):
         self.assertNotIn('s3cret', str(other_host.call_args))
 
     def test_redirect_to_private_address_is_refused(self):
-        client = self.client()
+        client = self.api_client()
         first = FakeHttpResponse('https://api.example.com/items', 302, 'http://169.254.169.254/latest/')
         with mock.patch.object(http.Client, 'resolve', staticmethod(self.public)), \
                 mock.patch.object(client.session, 'request', return_value=first), \
@@ -306,6 +395,29 @@ class RedirectTests(TestCase):
             with self.assertRaises(http.FetchError):
                 client.request('https://api.example.com/items')
         other_host.assert_not_called()
+
+    def test_next_page_on_another_host_gets_no_credentials(self):
+        client = self.api_client(pagination=PaginationChoices.NEXT_URL, next_path='next')
+        first = FakeHttpResponse('https://api.example.com/items',
+                                 body=b'{"items": [1], "next": "https://cdn.example.net/page2"}')
+        second = FakeHttpResponse('https://cdn.example.net/page2', body=b'{"items": [2]}')
+        with mock.patch.object(http.Client, 'resolve', staticmethod(self.public)), \
+                mock.patch.object(client.session, 'request', return_value=first) as same_host, \
+                mock.patch('requests.request', return_value=second) as other_host:
+            self.assertEqual(client.fetch_all('https://api.example.com/items', 'items'), [1, 2])
+        self.assertEqual(same_host.call_count, 1)
+        self.assertNotIn('s3cret', str(other_host.call_args))
+
+    def test_connection_error_hides_the_secret(self):
+        client = self.api_client(auth_type=AuthTypeChoices.QUERY, auth_name='api_key')
+        client.secret = 's3cret/+'
+        error = requests.ConnectionError('Max retries exceeded with url: /items?api_key=s3cret%2F%2B')
+        with mock.patch.object(http.Client, 'resolve', staticmethod(self.public)), \
+                mock.patch.object(client.session, 'request', side_effect=error):
+            with self.assertRaises(http.FetchError) as caught:
+                client.request('https://api.example.com/items')
+        self.assertNotIn('s3cret', str(caught.exception))
+        self.assertIn('api_key=***', str(caught.exception))
 
 
 class TargetRuleTests(TestCase):
@@ -316,6 +428,9 @@ class TargetRuleTests(TestCase):
             targets.resolve(get_user_model(), 'is_superuser')
         with self.assertRaises(targets.TargetError):
             targets.resolve(Site, 'tenant')  # a link: off by default
+        for model, name in ((Cable, 'length'), (Cable, 'length_unit'), (PowerFeed, 'voltage')):
+            with self.assertRaises(targets.TargetError):
+                targets.resolve(model, name)  # NetBox calculates other values from these
         self.assertEqual(targets.resolve(Site, 'description').kind, 'field')
 
     def test_api_object_types_exclude_system_apps(self):

@@ -77,6 +77,13 @@ write also skips everything else that hangs off saving an object:
   (an interface's mode, a prefix, an IP range's addresses) are not writable
   unless an administrator allows links (see
   [docs/configuration.md](docs/configuration.md)).
+- Fields from which NetBox calculates other values on save are not writable
+  either: lengths, weights and other measurements with a unit, a power
+  feed's electrical values, a cable's status, a virtual disk's size, and the
+  rack type fields its racks copy.
+
+Values that must be unique, in built-in and custom fields, are still
+checked: a value another object already has is reported and not written.
 
 ## Permissions
 
@@ -84,13 +91,15 @@ A run writes with one person's permissions: whoever started it, or for a
 scheduled run the source's owner, which is the person who last changed the
 source, one of its mappings or fields. Objects that person may not change,
 including those outside a constrained permission, are left out. If the
-owner loses the permission to run sources, scheduled runs are skipped and
-say why. Users, permissions, tokens and NetBox's own system data can never
+owner loses the permission to run the source, scheduled runs are skipped and
+say why. When a scheduled run fails, NetBox notifies the owner.
+
+Run reports show only the rows about objects the reader may view. Users, permissions, tokens and NetBox's own system data can never
 be written.
 
 ## Requirements
 
-- NetBox **4.7** or later. Tested with NetBox 4.7.0 and 4.7.4.
+- NetBox **4.7** or later. Tested with NetBox 4.7.0 and 4.7.7.
 - No other plugins or Python packages.
 - NetBox's background worker (`manage.py rqworker`) for runs.
 
@@ -137,7 +146,12 @@ When upgrading from 0.1.0, check these after the restart:
 - Private, loopback and link-local hosts must now be listed in
   `allowed_hosts`.
 - Mapping fields that write links to other objects stop working until
-  `allow_foreign_keys` is turned on.
+  `allow_foreign_keys` is turned on. Fields NetBox calculates other values
+  from, such as a cable's length, can no longer be written.
+- A permission to run sources that is limited to some of them now applies.
+  Check that the owners of scheduled sources may run them.
+- To read run reports, people also need permission to view the objects in
+  them.
 
 ## Removing
 

@@ -35,12 +35,12 @@ class SourceSerializer(ValidatedModelSerializer):
 
     def validate(self, data):
         secret = data.pop('secret', None)
-        data = super().validate(data)
+        # Set before Source.clean(), which checks that a new host gets a new secret.
         if secret:
             data['secret_ciphertext'] = encrypt(secret)
         elif secret == '':
             data['secret_ciphertext'] = ''
-        return data
+        return super().validate(data)
 
 
 class MappingSerializer(ValidatedModelSerializer):

@@ -41,11 +41,17 @@ BLOCKED_APPS = {'auth', 'users', 'core', 'contenttypes', 'sessions', 'admin', 'd
 #: Fields whose save() or clean() does more than store the value: changing
 #: them with a bulk write would leave NetBox inconsistent (VLANs of an
 #: interface whose mode changed, prefix depth and child counts, IP range
-#: sizes, rack position checks). Not exhaustive; foreign keys are handled by
-#: allow_foreign_keys.
+#: sizes, rack position checks, a power feed's available power, a VM's total
+#: disk size, cable paths). Not exhaustive; foreign keys are handled by
+#: allow_foreign_keys, and measurements by _has_absolute().
 SIDE_EFFECT_FIELDS = {
-    'dcim.interface': {'mode'},
+    'circuits.circuittermination': {'term_side'},
+    'dcim.cable': {'status', 'profile'},
+    'dcim.interface': {'mode', 'channels'},
     'dcim.device': {'position', 'face'},
+    'dcim.powerfeed': {'voltage', 'amperage', 'phase', 'max_utilization'},
+    'ipam.vlangroup': {'vid_ranges'},
+    'virtualization.virtualdisk': {'size'},
     'ipam.prefix': {'prefix'},
     'ipam.aggregate': {'prefix'},
     'ipam.iprange': {'start_address', 'end_address'},
@@ -98,12 +104,32 @@ def jsonable(value):
     return str(value)
 
 
+def value_key(value):
+    """A hashable form of a value, equal for equal stored values."""
+    return json.dumps(jsonable(value), sort_keys=True)
+
+
 def is_empty(value):
     return value in (None, '', [], {})
 
 
+def _decimal(value):
+    """value as a Decimal, or None if it is not a number."""
+    try:
+        return decimal.Decimal(str(value))
+    except decimal.InvalidOperation:
+        return None
+
+
 def same(a, b):
-    """Equal as stored values (1 == '1' is not equal; 1.0 == 1 is)."""
+    """
+    Equal as stored values (1 == '1' is not equal; 1.0 == 1 is). A decimal
+    field's value is compared as a number: the database returns 61.500000
+    for the 61.5 that was written and kept as text in WrittenValue.
+    """
+    if isinstance(a, decimal.Decimal) or isinstance(b, decimal.Decimal):
+        a, b = _decimal(a), _decimal(b)
+        return a is not None and a == b
     return json.dumps(jsonable(a), sort_keys=True) == json.dumps(jsonable(b), sort_keys=True) or \
         (isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool)
          and not isinstance(b, bool) and a == b)
@@ -124,6 +150,10 @@ class Target:
     """One writable field of a model."""
     #: 'field', 'fk' or 'cf'
     kind = None
+    #: True when no two objects may have the same value.
+    unique = False
+    #: ORM lookup for the value, used to find who already has it.
+    lookup = None
 
     def __init__(self, model, name):
         self.model = model
@@ -143,6 +173,14 @@ class Target:
         """Write value into every object of queryset."""
         raise NotImplementedError
 
+    def holders(self, values):
+        """{value_key(value): {pk}} of the objects that have one of values now."""
+        found = {}
+        rows = self.model.objects.filter(**{f'{self.lookup}__in': values}).values_list('pk', self.lookup)
+        for pk, value in rows:
+            found.setdefault(value_key(value), set()).add(pk)
+        return found
+
 
 class ModelFieldTarget(Target):
     kind = 'field'
@@ -151,6 +189,8 @@ class ModelFieldTarget(Target):
         super().__init__(model, name)
         self.field = field
         self.columns = (field.attname,)
+        self.unique = field.unique
+        self.lookup = field.name
         self.label = str(field.verbose_name)
         self.natural = _natural_ordering(model, field.name)
 
@@ -161,7 +201,10 @@ class ModelFieldTarget(Target):
         field = self.field
         if isinstance(field, models.BooleanField):
             value = None if value is None and field.null else _parse_bool(value)
-        elif value == '' and field.null and not isinstance(field, (models.CharField, models.TextField)):
+        elif value == '' and field.null and (
+                field.unique or not isinstance(field, (models.CharField, models.TextField))):
+            # NetBox stores an empty unique text (an asset tag) as NULL, so
+            # that several objects can be without one.
             value = None
         elif value is None and not field.null and isinstance(field, (models.CharField, models.TextField)):
             value = ''
@@ -169,6 +212,12 @@ class ModelFieldTarget(Target):
                 and value is not None:
             value = str(value) if not isinstance(value, (dict, list)) else json.dumps(value)
         value = field.to_python(value)
+        if isinstance(value, decimal.Decimal) and value.is_finite():
+            # Round to what the column keeps, as PostgreSQL would.
+            try:
+                value = value.quantize(decimal.Decimal(1).scaleb(-field.decimal_places), decimal.ROUND_HALF_UP)
+            except decimal.InvalidOperation:
+                pass  # too many digits: the validator below says so
         field.validate(value, None)
         field.run_validators(value)
         return value
@@ -191,6 +240,8 @@ class ForeignKeyTarget(Target):
         self.field = field
         self.related = field.related_model
         self.columns = (field.attname,)
+        self.unique = field.unique
+        self.lookup = field.name
         self.label = str(field.verbose_name)
 
     def read(self, row):
@@ -236,6 +287,9 @@ class CustomFieldTarget(Target):
     def __init__(self, model, name, custom_field):
         super().__init__(model, name)
         self.custom_field = custom_field
+        # Only checked by NetBox on save; the database has no constraint.
+        self.unique = custom_field.unique
+        self.lookup = f'custom_field_data__{custom_field.name}'
         self.label = custom_field.label or custom_field.name
 
     def read(self, row):
@@ -313,8 +367,26 @@ def _writable(model, field):
     )
 
 
+def _has_absolute(model, field):
+    """
+    True for a measurement or its unit (length, weight_unit, ...) that save()
+    also keeps converted to one unit in an "_abs_" field, which NetBox sorts
+    and filters by.
+    """
+    names = {f.name for f in model._meta.concrete_fields}
+    return f'_abs_{field.name.removesuffix("_unit")}' in names
+
+
 def _has_side_effects(model, field):
-    return field.name in SIDE_EFFECT_FIELDS.get(model._meta.label_lower, ())
+    return field.name in SIDE_EFFECT_FIELDS.get(model._meta.label_lower, ()) or _has_absolute(model, field) or (
+        # Racks copy these from their rack type when the type is saved.
+        model._meta.label_lower == 'dcim.racktype' and field.name in _rack_type_fields())
+
+
+def _rack_type_fields():
+    from dcim.models import Rack
+
+    return Rack.RACKTYPE_FIELDS
 
 
 def resolve(model, name):

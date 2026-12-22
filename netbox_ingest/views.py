@@ -18,8 +18,8 @@ APP = 'netbox_ingest'
 
 def _check_run_permission(user, source):
     """A person running a source needs run_source and change on every model it writes."""
-    if not user.has_perm(f'{APP}.run_source'):
-        raise PermissionDenied(_('You may not run sources.'))
+    if not engine.may_run(user, source):
+        raise PermissionDenied(_('You may not run this source.'))
     for mapping in source.mappings.filter(enabled=True).select_related('object_type'):
         model = mapping.model
         if model is not None and not user.has_perm(f'{model._meta.app_label}.change_{model._meta.model_name}'):
@@ -61,7 +61,7 @@ class SourceView(generic.ObjectView):
             'mappings_table': mappings,
             'runs_table': runs,
             'next_run': next_run,
-            'can_run': request.user.has_perm(f'{APP}.run_source'),
+            'can_run': engine.may_run(request.user, instance),
         }
 
 
@@ -116,7 +116,7 @@ class SourceTestView(ConditionalLoginRequiredMixin, View):
 
     def get(self, request, pk):
         source = get_object_or_404(Source.objects.restrict(request.user, 'view'), pk=pk)
-        if not request.user.has_perm(f'{APP}.run_source'):
+        if not engine.may_run(request.user, source):
             raise PermissionDenied
         key = request.GET.get('key', '').strip()
         context = {'object': source, 'key': key, 'tab': None}
@@ -297,7 +297,8 @@ class RunView(generic.ObjectView):
     actions = (DeleteObject,)
 
     def get_extra_context(self, request, instance):
-        items = instance.items.select_related('mapping', 'object_type')
+        visible = instance.visible_items(request.user)
+        items = visible.select_related('mapping', 'object_type')
         filterset = filtersets.RunItemFilterSet(request.GET, queryset=items)
         queryset = filterset.qs if filterset.is_valid() else items
         table = tables.RunItemTable(queryset)
@@ -305,14 +306,16 @@ class RunView(generic.ObjectView):
         labels = dict(ItemStatusChoices.CHOICES[i][:2] for i in range(len(ItemStatusChoices.CHOICES)))
         colors = ItemStatusChoices.colors
         counts = instance.counts or {}
+        stored = visible.count()
         return {
             'items_table': table,
             'chips': [(s, labels[s], colors.get(s), counts[s]) for s in SUMMARY if counts.get(s)],
             'unchanged': counts.get('unchanged', 0),
             'matched': counts.get('matched', 0),
             'current_status': request.GET.getlist('status'),
-            'stored': instance.items.count(),
-            'can_apply': instance.can_apply and request.user.has_perm(f'{APP}.run_source'),
+            'stored': stored,
+            'hidden': instance.items.count() - stored,
+            'can_apply': instance.can_apply and engine.may_run(request.user, instance.source),
             'active': instance.status in RunStatusChoices.ACTIVE,
         }
 
@@ -386,6 +389,8 @@ class LiveTestView(ConditionalLoginRequiredMixin, View):
         pk = request.POST.get('_test_pk')
         if pk:
             instance = get_object_or_404(self.model.objects.restrict(request.user, 'change'), pk=pk)
+            if self.model is Source:
+                self.check_source(request, instance)
         elif request.user.has_perm(f'{APP}.add_{meta.model_name}'):
             instance = self.model()
         else:
@@ -393,6 +398,12 @@ class LiveTestView(ConditionalLoginRequiredMixin, View):
         form = self.get_form(request, instance)
         form.is_valid()
         return instance, form
+
+    @staticmethod
+    def check_source(request, source):
+        """A saved source is only called for people who may run it."""
+        if not engine.may_run(request.user, source):
+            raise PermissionDenied(_('Live tests call the API, and you may not run this source.'))
 
     def get_form(self, request, instance):
         return self.form_class(data=request.POST, instance=instance)
@@ -462,6 +473,7 @@ class MappingLiveTestView(LiveTestView):
         if not request.user.has_perm(f'{APP}.view_source') or \
                 not Source.objects.restrict(request.user, 'view').filter(pk=mapping.source_id).exists():
             raise PermissionDenied
+        self.check_source(request, mapping.source)
         # The mapping's saved fields; a new mapping has none yet.
         fields = list(mapping.fields.filter(enabled=True)) if mapping.pk else []
         return self.object_test(request, mapping, fields)
@@ -480,4 +492,5 @@ class MappingFieldLiveTestView(LiveTestView):
         mapping = field.mapping
         if not Mapping.objects.restrict(request.user, 'view').filter(pk=mapping.pk).exists():
             raise PermissionDenied
+        self.check_source(request, mapping.source)
         return self.object_test(request, mapping, [field])

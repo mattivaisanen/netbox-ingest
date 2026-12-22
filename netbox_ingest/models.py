@@ -16,6 +16,7 @@ remember lives in its own tables, so uninstalling never needs a cleanup.
 """
 from django.conf import settings
 from django.contrib.contenttypes.fields import GenericForeignKey
+from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models
@@ -196,11 +197,31 @@ class Source(TimestampedModel):
     def last_run(self):
         return self.runs.order_by('-created').first()
 
+    def _origins(self):
+        """Every (scheme, host, port) this source calls."""
+        from .http import origin_of
+
+        return {origin_of(url) for url in (self.url, self.token_url, self.lookup_url) if url}
+
+    def _keeps_secret_for_new_host(self):
+        """
+        True when a stored secret would be used with a host it was not
+        entered for. Whoever changes the host must know the secret.
+        """
+        if not self.pk or not self.secret_ciphertext:
+            return False
+        saved = Source.objects.filter(pk=self.pk).first()
+        return saved is not None and saved.secret_ciphertext == self.secret_ciphertext \
+            and not self._origins() <= saved._origins()
+
     def clean(self):
         super().clean()
         from .settings import get_setting
 
         errors = {}
+        if self._keeps_secret_for_new_host():
+            errors['secret'] = _('The URL, token URL or lookup URL points to a new host. Enter the secret again, '
+                                 'or remove it.')
         if self.interval is not None and self.interval < (get_setting('min_interval') or 1):
             errors['interval'] = _('The administrator allows no less than {n} minutes.').format(
                 n=get_setting('min_interval'))
@@ -465,6 +486,30 @@ class Run(BaseModel):
     @property
     def can_apply(self):
         return self.status == RunStatusChoices.DRY_RUN and self.applied is None
+
+    def visible_items(self, user):
+        """
+        The report rows user may read: rows about objects they may view, and
+        records that matched no object. Left out as whole rows, so searching
+        and sorting the report reveals nothing about the others. Rows of
+        deleted objects need an unconstrained view permission.
+        """
+        if user.is_superuser:
+            return self.items.all()
+        allowed = models.Q(object_type=None)
+        type_ids = self.items.exclude(object_type=None).order_by().values_list('object_type', flat=True).distinct()
+        for object_type in ContentType.objects.filter(pk__in=list(type_ids)):
+            model = object_type.model_class()
+            if model is None or not hasattr(model.objects, 'restrict'):
+                continue
+            everything = model.objects.all()
+            viewable = everything.restrict(user, 'view')
+            # restrict() returns the same queryset when nothing limits the user.
+            if viewable is everything:
+                allowed |= models.Q(object_type=object_type)
+            else:
+                allowed |= models.Q(object_type=object_type, object_id__in=viewable.values('pk'))
+        return self.items.filter(allowed)
 
     @property
     def duration(self):

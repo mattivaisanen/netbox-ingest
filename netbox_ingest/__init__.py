@@ -27,6 +27,8 @@ class IngestConfig(PluginConfig):
         'max_concurrency': 4,
         # Runs of different sources at the same time (one per source always).
         'max_concurrent_runs': 2,
+        # Seconds one job may take, before NetBox's worker stops it.
+        'job_timeout': 3600,
         # Shortest schedule interval a source may use, in minutes.
         'min_interval': 5,
         # Per request: timeout in seconds, retries on 429/5xx, response size in MB.

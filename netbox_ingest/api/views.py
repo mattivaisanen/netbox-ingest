@@ -75,7 +75,10 @@ class MappingFieldViewSet(NetBoxModelViewSet):
 
 
 class RunViewSet(NetBoxReadOnlyModelViewSet):
-    """Runs. GET /runs/<id>/items/ lists the report; POST /runs/<id>/apply/ applies a dry run."""
+    """
+    Runs. GET /runs/<id>/items/ lists the report rows the user may read;
+    POST /runs/<id>/apply/ applies a dry run.
+    """
     queryset = Run.objects.select_related('source', 'user', 'applied_by')
     serializer_class = serializers.RunSerializer
     filterset_class = filtersets.RunFilterSet
@@ -88,7 +91,8 @@ class RunViewSet(NetBoxReadOnlyModelViewSet):
     @action(detail=True, methods=['get'])
     def items(self, request, pk):
         run = self.get_object()
-        queryset = filtersets.RunItemFilterSet(request.GET, queryset=run.items.select_related('object_type')).qs
+        queryset = filtersets.RunItemFilterSet(
+            request.GET, queryset=run.visible_items(request.user).select_related('object_type')).qs
         page = self.paginate_queryset(queryset)
         data = serializers.RunItemSerializer(page, many=True).data
         return self.get_paginated_response(data)

@@ -8,14 +8,18 @@ after its source.
 
 A source with an interval gets one recurring job ("Ingest: <name>"). Saving
 the source replaces it (signals.py). A recurring job whose source is gone
-or disabled stops itself.
+or disabled stops itself. It runs as the source's owner, who NetBox notifies
+when it fails.
 """
 import logging
 from datetime import timedelta
 
 from django.utils import timezone
 
+from core.exceptions import JobFailed
 from netbox.jobs import JobRunner
+
+from .settings import get_setting
 
 logger = logging.getLogger('netbox_ingest.jobs')
 
@@ -31,6 +35,12 @@ class IngestJob(JobRunner):
 
     class Meta:
         name = 'Ingest'
+
+    @classmethod
+    def enqueue(cls, *args, **kwargs):
+        """Every job, a schedule's next one included, may take job_timeout seconds."""
+        kwargs.setdefault('job_timeout', int(get_setting('job_timeout')))
+        return super().enqueue(*args, **kwargs)
 
     def run(self, *args, source_id=None, run_id=None, dry_run=False, action='run', **kwargs):
         from . import engine
@@ -55,6 +65,8 @@ class IngestJob(JobRunner):
                 return
             if self.job.interval != source.interval:
                 self.job.interval = source.interval
+            # The owner may have changed since this was scheduled.
+            self.job.user = source.owner
             run = Run.objects.create(source=source, trigger=TriggerChoices.SCHEDULE, job_id=self.job.job_id)
         run.job_id = self.job.job_id
         Run.objects.filter(pk=run.pk).update(job_id=self.job.job_id)
@@ -62,6 +74,10 @@ class IngestJob(JobRunner):
         self.logger.info(f'{run}: {run.get_status_display()}. {counts_text(run.counts)}')
         if run.status == RunStatusChoices.FAILED:
             self.logger.error(run.error)
+            # NetBox marks the job failed, notifies its user and still
+            # schedules the next one.
+            self.job.error = run.error
+            raise JobFailed()
 
 
 def counts_text(counts):
@@ -116,7 +132,7 @@ def sync_schedule(source):
     if source.enabled and source.interval:
         IngestJob.enqueue(
             name=job_name(source), schedule_at=timezone.now() + timedelta(minutes=source.interval),
-            interval=source.interval, notifications='on_failure', source_id=source.pk,
+            interval=source.interval, user=source.owner, notifications='on_failure', source_id=source.pk,
         )
 
 
