@@ -96,7 +96,7 @@ class RunStatusChoices(ChoiceSet):
         (APPLYING, _('Applying'), 'blue'),
         (COMPLETED, _('Completed'), 'green'),
         (FAILED, _('Failed'), 'red'),
-        (SKIPPED, _('Skipped'), 'orange'),
+        (SKIPPED, _('Skipped'), 'gray'),
     )
 
     #: A job is working on the run.
@@ -120,9 +120,9 @@ class ItemStatusChoices(ChoiceSet):
     CHOICES = (
         (PLANNED, _('Would write'), 'cyan'),
         (WRITTEN, _('Written'), 'green'),
-        (EDITED, _('Skipped: edited in NetBox'), 'orange'),
-        (FOREIGN, _('Skipped: not written by the plugin'), 'orange'),
-        (STALE, _('Skipped: changed since dry run'), 'orange'),
+        (EDITED, _('Skipped: edited in NetBox'), 'gray'),
+        (FOREIGN, _('Skipped: not written by the plugin'), 'gray'),
+        (STALE, _('Skipped: changed since dry run'), 'gray'),
         (INVALID, _('Invalid value'), 'red'),
         (NO_VALUE, _('No value in record'), 'gray'),
         (NO_DATA, _('No record for object'), 'gray'),
