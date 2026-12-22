@@ -13,6 +13,9 @@ PLUGINS_CONFIG = {
 }
 ```
 
+A wrong value gives a warning in commands such as `migrate`, and a safe value
+is used instead: the default, or for the history limits no limit.
+
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `max_requests_per_second` | float | `5` | Requests per second to one source, across all its parallel requests. |

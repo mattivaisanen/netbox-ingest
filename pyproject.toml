@@ -4,9 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "netbox-ingest"
-version = "0.1.0"
-description = "Pull data from JSON APIs into NetBox fields, with matching, transforms, dry runs and ownership tracking."
-requires-python = ">=3.10"
+version = "0.2.0"
+description = "Pull data from JSON APIs into NetBox fields, with matching, transforms and dry runs."
+requires-python = ">=3.12"
 license = "Apache-2.0"
 readme = "README.md"
 authors = [{ name = "Matti" }]
@@ -14,6 +14,11 @@ authors = [{ name = "Matti" }]
 # cryptography are already installed with NetBox. NetBox versions are
 # enforced at runtime by min_version in netbox_ingest/__init__.py.
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/mattivaisanen/netbox-ingest"
+Issues = "https://github.com/mattivaisanen/netbox-ingest/issues"
+Changelog = "https://github.com/mattivaisanen/netbox-ingest/blob/main/CHANGELOG.md"
 
 [tool.setuptools.packages.find]
 include = ["netbox_ingest*"]

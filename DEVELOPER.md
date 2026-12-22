@@ -16,6 +16,7 @@ How the plugin works and why, for anyone changing it.
 | `engine.py` | A run from fetch to report; the ownership rule; applying a dry run |
 | `livetest.py` | Live tests from the edit forms: endpoint, authentication, one object |
 | `jobs.py`, `signals.py` | Background jobs and schedules |
+| `settings.py` | Reads and checks `PLUGINS_CONFIG` |
 | `retention.py` | Run history limits, clean-up of ownership rows |
 
 ## Removable without planning
@@ -44,10 +45,12 @@ imported any more (they fail quietly in the worker).
    source from running twice. Then the acting user is checked (see
    Permissions). `max_concurrent_runs` is a count of running runs, taken
    and acted on under a transaction lock (`pg_advisory_xact_lock(class, 0)`)
-   so two workers can't both take the last slot. Before counting, runs
-   still marked running whose source lock is free are marked failed: a live
-   run holds that lock until its database connection closes, so a free lock
-   means its worker died.
+   so two workers can't both take the last slot. Before counting,
+   `reap_stale_runs()` frees runs whose worker or job is gone: a live run
+   holds its source's lock until its database connection closes, and a
+   queued run or apply must still have its job in NetBox's queue
+   (`jobs.is_waiting()`). A lost apply becomes a dry run again. The locks
+   belong to a database session, so PgBouncer needs session pooling.
 3. Fetch: the lookup list first if there is one, then either the full
    record list (bulk) or, per mapping, one request per object (per object).
    Identical per-object requests across mappings are made once.
@@ -145,7 +148,13 @@ would have written the same value.
 
 ## Patched or bypassed NetBox behaviour
 
-The plugin patches nothing in NetBox. It deliberately bypasses `save()`:
+The plugin patches nothing in NetBox. It uses these internals, which are not
+part of the plugin API and need a check with each NetBox release:
+`netbox.object_actions`, `netbox.context.current_request`,
+`utilities.fields.NaturalOrderingField`, `netbox.search.backends`,
+`registry['filtersets']` and `Rack.RACKTYPE_FIELDS`.
+
+It deliberately bypasses `save()`:
 
 - `QuerySet.update()` for model fields and, when `allow_foreign_keys` is
   on, foreign keys. Foreign keys are off by default because `clean()` and
@@ -185,6 +194,9 @@ errors on the fields a test needs stop it (a duplicate name does not). A
 secret typed into the form is passed to `http.Client(secret=...)`, so it is
 tested before it is stored.
 
+A test runs inside a web request, so `http.Client(max_seconds=...)` ends it
+after `livetest.MAX_SECONDS`.
+
 - Endpoint: one request (first page), no retries.
 - Authentication: the request with credentials, then, if it succeeded, once
   without. `FetchError.status` and `FetchError.token` tell a rejected token
@@ -215,6 +227,6 @@ the query-string API key replaced by `***`.
 python manage.py test netbox_ingest
 ```
 
-HTTP is patched (`http.Client.request`); tests never call the network. CI
-runs on pull requests and manual dispatch only, against the oldest supported
-and the latest tested NetBox release.
+HTTP is patched; tests never call the network. CI runs on pull requests
+against the latest supported NetBox. Run it by hand before a release to test
+the oldest one too. It also runs `ruff check .`.

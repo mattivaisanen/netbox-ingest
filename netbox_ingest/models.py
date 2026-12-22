@@ -61,6 +61,14 @@ def claim_source(source_id):
         Source.objects.filter(pk=source_id).exclude(owner=user).update(owner=user)
 
 
+def _path_errors(instance, *names):
+    """{field name: message} for the JSON paths among names that can't be read."""
+    from . import jsonpath
+
+    messages = {name: jsonpath.error(getattr(instance, name)) for name in names}
+    return {name: message for name, message in messages.items() if message}
+
+
 class TimestampedModel(BaseModel):
     created = models.DateTimeField(verbose_name=_('created'), auto_now_add=True)
     last_updated = models.DateTimeField(verbose_name=_('last updated'), auto_now=True)
@@ -243,6 +251,8 @@ class Source(TimestampedModel):
             errors['page_size'] = _('Offset paging needs a page size.')
         if self.lookup_url and not (self.lookup_key_path and self.lookup_value_path):
             errors['lookup_key_path'] = _('A lookup needs both the key path and the value path.')
+        errors.update(_path_errors(self, 'records_path', 'next_path', 'lookup_records_path', 'lookup_key_path',
+                                   'lookup_value_path'))
         if not isinstance(self.headers, dict):
             errors['headers'] = _('Headers must be a JSON object.')
         from .secrets import env_name_error
@@ -319,7 +329,7 @@ class Mapping(TimestampedModel):
         super().clean()
         from . import matching, targets
 
-        errors = {}
+        errors = _path_errors(self, 'record_key_path')
         if self.object_type_id:
             message = targets.model_error(self.model)
             if message:
@@ -394,7 +404,7 @@ class MappingField(TimestampedModel):
         super().clean()
         from . import targets, transforms
 
-        errors = {}
+        errors = _path_errors(self, 'value_path')
         if self.mapping_id and self.mapping.model is not None:
             try:
                 targets.resolve(self.mapping.model, self.target)

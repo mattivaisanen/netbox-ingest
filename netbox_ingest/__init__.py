@@ -12,8 +12,8 @@ from netbox.plugins import PluginConfig
 class IngestConfig(PluginConfig):
     name = 'netbox_ingest'
     verbose_name = 'Ingest'
-    description = 'Pull data from JSON APIs into NetBox fields, with matching, transforms, dry runs and ownership tracking.'
-    version = '0.1.0'
+    description = 'Pull data from JSON APIs into NetBox fields, with matching, transforms and dry runs.'
+    version = '0.2.0'
     author = 'Matti'
     base_url = 'ingest'
     # Only claim what CI tests (.github/workflows/test.yml).
@@ -58,13 +58,13 @@ class IngestConfig(PluginConfig):
         'max_report_rows': 20000,
     }
 
-    menu_items = 'navigation.menu_items'
+    menu = 'navigation.menu'
 
     def ready(self):
         super().ready()
-        # Connects the signal that keeps schedules in step with sources.
-        # Importing it runs no database queries.
-        from . import signals  # noqa: F401
+        # Importing these runs no database queries: signals keeps schedules in
+        # step with sources, settings registers the check of PLUGINS_CONFIG.
+        from . import settings, signals  # noqa: F401
 
 
 config = IngestConfig

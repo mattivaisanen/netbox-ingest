@@ -8,15 +8,16 @@
   <h2 class="card-header">{% trans "Test Request" %}</h2>
   <div class="card-body">
     <p class="text-muted">{% trans "Calls the API once and shows the response. Nothing is written. The edit form has the same test for unsaved values." %}</p>
-    {% if object.fetch_mode == 'per-object' %}
-      <form method="get" class="row g-2 align-items-end mb-3">
+    <form method="post" class="row g-2 align-items-end mb-3">
+      {% csrf_token %}
+      {% if object.fetch_mode == 'per-object' %}
         <div class="col-auto">
           <label class="form-label" for="key">{% trans "Object key" %}</label>
           <input type="text" class="form-control" name="key" id="key" value="{{ key }}" placeholder="{% trans 'e.g. a device name' %}">
         </div>
-        <div class="col-auto"><button type="submit" class="btn btn-primary">{% trans "Send" %}</button></div>
-      </form>
-    {% endif %}
+      {% endif %}
+      <div class="col-auto"><button type="submit" class="btn btn-primary">{% trans "Send" %}</button></div>
+    </form>
     {% if result %}
       {% include 'netbox_ingest/livetest/endpoint.html' %}
     {% endif %}

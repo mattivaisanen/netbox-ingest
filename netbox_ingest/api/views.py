@@ -9,7 +9,7 @@ from netbox.api.authentication import TokenPermissions
 from netbox.api.viewsets import NetBoxModelViewSet, NetBoxReadOnlyModelViewSet
 
 from .. import filtersets, jobs
-from ..choices import RunStatusChoices, TriggerChoices
+from ..choices import TriggerChoices
 from ..models import Mapping, MappingField, Run, Source
 from . import serializers
 
@@ -104,11 +104,9 @@ class RunViewSet(NetBoxReadOnlyModelViewSet):
         _check(request, run.source)
         if not run.can_apply:
             raise ValidationError({'detail': 'Only a finished dry run that was not applied yet can be applied.'})
-        Run.objects.filter(pk=run.pk).update(status=RunStatusChoices.APPLYING)
         try:
             jobs.enqueue_apply(run, request.user)
         except jobs.QueueError as exc:
-            Run.objects.filter(pk=run.pk).update(status=RunStatusChoices.DRY_RUN)
             return Response({'detail': str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
         run.refresh_from_db()
         return Response(serializers.RunSerializer(run, context={'request': request}).data,

@@ -20,7 +20,19 @@ from dcim.models import Cable, PowerFeed, Site
 from extras.models import CustomField
 from users.models import ObjectPermission
 
-from netbox_ingest import engine, http, jobs, jsonpath, livetest, matching, secrets, targets
+from netbox_ingest import (
+    IngestConfig,
+    engine,
+    http,
+    jobs,
+    jsonpath,
+    livetest,
+    matching,
+    secrets,
+    settings,
+    targets,
+    transforms,
+)
 from netbox_ingest.choices import AuthTypeChoices, PaginationChoices, RunStatusChoices, TransformChoices, TriggerChoices
 from netbox_ingest.choices import ItemStatusChoices as S
 from netbox_ingest.models import Mapping, MappingField, Run, Source, WrittenValue
@@ -176,6 +188,15 @@ class RunTests(TestCase):
         stale.refresh_from_db()
         self.assertEqual(stale.status, RunStatusChoices.FAILED)
 
+    def test_lost_apply_can_be_applied_again(self):
+        """An apply whose job is gone becomes a dry run again; a waiting one is left alone."""
+        run = Run.objects.create(source=self.source, status=RunStatusChoices.APPLYING, job_id=uuid.uuid4())
+        with mock.patch('netbox_ingest.jobs.is_waiting', return_value=True):
+            self.assertEqual(engine.reap_stale_runs(), 0)
+        self.assertEqual(engine.reap_stale_runs(), 1)
+        run.refresh_from_db()
+        self.assertTrue(run.can_apply)
+
     def add_field(self, target, value_path, **fields):
         return MappingField.objects.create(mapping=self.mapping, target=target, value_path=value_path, **fields)
 
@@ -258,6 +279,19 @@ class RunTests(TestCase):
             self.source.clean()
         self.source.secret_ciphertext = secrets.encrypt('s3cret')
         self.source.clean()
+
+    def test_bad_paths_and_replacements_are_refused(self):
+        self.source.records_path = 'a[x'
+        with self.assertRaises(ValidationError):
+            self.source.clean()
+        field = MappingField(mapping=self.mapping, target='facility', value_path='a', expression='(up)|down',
+                             transform=TransformChoices.REGEX, replacement=r'\3')
+        with self.assertRaises(ValidationError):
+            field.clean()
+        # A group that took no part in the match gives no value, not an empty one.
+        field.replacement = ''
+        self.assertIs(transforms.apply(field, 'down'), transforms.SKIP)
+        self.assertEqual(transforms.apply(field, 'up'), 'up')
 
 
 class LiveTestTests(TestCase):
@@ -417,6 +451,28 @@ class RedirectTests(TestCase):
                 client.request('https://api.example.com/items')
         self.assertNotIn('s3cret', str(caught.exception))
         self.assertIn('api_key=***', str(caught.exception))
+
+    def test_unreachable_token_url_and_deadline(self):
+        client = self.api_client(auth_type=AuthTypeChoices.OAUTH2, token_url='https://login.example.com/')
+        with mock.patch.object(http.Client, 'resolve', staticmethod(self.public)), \
+                mock.patch.object(client.session, 'post', side_effect=requests.ConnectionError('down')):
+            with self.assertRaises(http.FetchError) as caught:
+                client.request('https://api.example.com/items')
+            self.assertTrue(caught.exception.token)
+            client.token, client.max_seconds, client.deadline = 'token', 30, 0
+            with self.assertRaisesMessage(http.FetchError, '30 seconds'):
+                client.request('https://api.example.com/items')
+
+
+class SettingsTests(SimpleTestCase):
+    def test_wrong_values_are_replaced_safely(self):
+        wrong = {'retention_days': '30', 'allowed_hosts': '*.example.com', 'max_pages': 0}
+        with self.settings(PLUGINS_CONFIG={'netbox_ingest': {**IngestConfig.default_settings, **wrong}}):
+            self.assertEqual(len(settings.check_settings(None)), 3)
+            self.assertEqual(settings.get_setting('retention_days'), 0)  # keeps everything
+            self.assertEqual(settings.get_setting('allowed_hosts'), ['*.example.com'])
+            self.assertEqual(settings.get_setting('max_pages'), 500)
+        self.assertEqual(settings.check_settings(None), [])
 
 
 class TargetRuleTests(TestCase):

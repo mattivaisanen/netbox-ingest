@@ -1,6 +1,7 @@
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
 from django.db.models import Count
+from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils.translation import gettext as _
 from django.views.generic import View
@@ -48,10 +49,13 @@ class SourceView(generic.ObjectView):
 
     def get_extra_context(self, request, instance):
         mappings = tables.MappingTable(
-            instance.mappings.select_related('object_type').annotate(field_count=Count('fields')),
+            instance.mappings.restrict(request.user, 'view').select_related('object_type').annotate(
+                field_count=Count('fields')),
             exclude=('source',), orderable=False)
         mappings.configure(request)
-        runs = tables.RunTable(instance.runs.select_related('user')[:10], exclude=('source',), orderable=False)
+        runs = tables.RunTable(
+            instance.runs.restrict(request.user, 'view').select_related('user')[:10], exclude=('source',),
+            orderable=False)
         runs.configure(request)
         try:
             next_run = jobs.next_run(instance) if instance.interval else None
@@ -81,7 +85,7 @@ class SourceDeleteView(generic.ObjectDeleteView):
 
 @register_model_view(Source, 'bulk_delete', path='delete', detail=False)
 class SourceBulkDeleteView(generic.BulkDeleteView):
-    queryset = Source.objects.all()
+    queryset = Source.objects.annotate(mapping_count=Count('mappings'))
     filterset = filtersets.SourceFilterSet
     table = tables.SourceTable
 
@@ -110,17 +114,23 @@ class SourceTestView(ConditionalLoginRequiredMixin, View):
     """
     Calls the saved source's API once (first page only, nothing written) and
     shows the response, so paths can be written against a real record. The
-    edit form has the same test for unsaved values (LiveTestView).
+    call is made on POST only: opening the page sends nothing. The edit form
+    has the same test for unsaved values (LiveTestView).
     """
     template_name = 'netbox_ingest/source_test.html'
 
     def get(self, request, pk):
+        return self.respond(request, pk, request.GET.get('key', '').strip(), send=False)
+
+    def post(self, request, pk):
+        return self.respond(request, pk, request.POST.get('key', '').strip(), send=True)
+
+    def respond(self, request, pk, key, send):
         source = get_object_or_404(Source.objects.restrict(request.user, 'view'), pk=pk)
         if not engine.may_run(request.user, source):
             raise PermissionDenied
-        key = request.GET.get('key', '').strip()
         context = {'object': source, 'key': key, 'tab': None}
-        if not (livetest.needs_key(source) and not key):
+        if send:
             context['result'] = livetest.endpoint(source, key)
         return render(request, self.template_name, context)
 
@@ -145,24 +155,26 @@ class MappingView(generic.ObjectView):
     actions = (EditObject, DeleteObject)
 
     def get_extra_context(self, request, instance):
-        fields = tables.MappingFieldTable(instance.fields.all(), exclude=('mapping',), orderable=False)
+        fields = tables.MappingFieldTable(
+            instance.fields.restrict(request.user, 'view'), exclude=('mapping',), orderable=False)
         fields.configure(request)
         model = instance.model
         return {
             'fields_table': fields,
             'owned_count': WrittenValue.objects.filter(mapping=instance).count(),
-            'object_count': _object_count(instance),
+            'object_count': _object_count(instance, request.user),
             'list_url': _list_url(model, instance.object_filter),
         }
 
 
-def _object_count(mapping):
+def _object_count(mapping, user):
+    """How many objects the mapping covers, of those user may view."""
     from .matching import FilterError, filtered_queryset
 
     if mapping.model is None:
         return None
     try:
-        return filtered_queryset(mapping.model, mapping.object_filter).count()
+        return engine.limited_queryset(filtered_queryset(mapping.model, mapping.object_filter), user, 'view').count()
     except FilterError:
         return None
 
@@ -199,7 +211,7 @@ class MappingDeleteView(generic.ObjectDeleteView):
 
 @register_model_view(Mapping, 'bulk_delete', path='delete', detail=False)
 class MappingBulkDeleteView(generic.BulkDeleteView):
-    queryset = Mapping.objects.all()
+    queryset = Mapping.objects.annotate(field_count=Count('fields'))
     filterset = filtersets.MappingFilterSet
     table = tables.MappingTable
 
@@ -343,12 +355,9 @@ class RunApplyView(ConditionalLoginRequiredMixin, View):
         if not run.can_apply:
             messages.error(request, _('Only a finished dry run that was not applied yet can be applied.'))
             return redirect(run.get_absolute_url())
-        # Marked first, so a quick job can't finish before the mark.
-        Run.objects.filter(pk=run.pk).update(status=RunStatusChoices.APPLYING)
         try:
             jobs.enqueue_apply(run, request.user)
         except jobs.QueueError as exc:
-            Run.objects.filter(pk=run.pk).update(status=RunStatusChoices.DRY_RUN)
             messages.error(request, str(exc))
         else:
             messages.info(request, _('Applying in the background; reload to see the result.'))
@@ -389,6 +398,8 @@ class LiveTestView(ConditionalLoginRequiredMixin, View):
             raise PermissionDenied(_('Live tests call the API, which needs permission to run sources.'))
         pk = request.POST.get('_test_pk')
         if pk:
+            if not pk.isdecimal():
+                raise Http404
             instance = get_object_or_404(self.model.objects.restrict(request.user, 'change'), pk=pk)
             if self.model is Source:
                 self.check_source(request, instance)

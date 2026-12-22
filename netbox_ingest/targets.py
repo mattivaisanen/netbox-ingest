@@ -254,7 +254,7 @@ class ForeignKeyTarget(Target):
             return None
         if isinstance(value, dict):
             value = value.get('id', value.get('name'))
-        if isinstance(value, int) or (isinstance(value, str) and value.isdigit()):
+        if isinstance(value, int) or (isinstance(value, str) and value.isdecimal()):
             if self.related.objects.filter(pk=int(value)).exists():
                 return int(value)
         for lookup in ('name', 'slug'):
@@ -262,7 +262,8 @@ class ForeignKeyTarget(Target):
                 self.related._meta.get_field(lookup)
             except FieldDoesNotExist:
                 continue
-            pks = list(self.related.objects.filter(**{f'{lookup}__iexact': str(value)}).values_list('pk', flat=True)[:2])
+            matches = self.related.objects.filter(**{f'{lookup}__iexact': str(value)})
+            pks = list(matches.values_list('pk', flat=True)[:2])
             if len(pks) == 1:
                 return pks[0]
             if len(pks) > 1:
