@@ -1,0 +1,22 @@
+{% load form_helpers %}
+{% load i18n %}
+{% comment %}
+  NetBox's htmx/form.html, with the FoldedFieldSets (form_sections.py) behind
+  a heading that opens on click.
+{% endcomment %}
+{% for field in form.hidden_fields %}{{ field }}{% endfor %}
+
+{% for fieldset, folded, open in form.sections %}
+  {% if folded %}
+    <details class="field-group mb-5"{% if open %} open{% endif %}>
+      <summary class="row">
+        <h2 class="col-9 offset-3">
+          <i class="mdi mdi-unfold-more-horizontal" aria-hidden="true"></i> {{ fieldset.name }}
+        </h2>
+      </summary>
+      {% render_fieldset form fieldset.body %}
+    </details>
+  {% else %}
+    {% render_fieldset form fieldset %}
+  {% endif %}
+{% endfor %}

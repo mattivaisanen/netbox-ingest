@@ -1,8 +1,9 @@
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
 from django.db.models import Count
-from django.http import Http404
+from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils.translation import gettext as _
 from django.views.generic import View
 
@@ -76,6 +77,13 @@ class SourceEditView(generic.ObjectEditView):
     form = forms.SourceForm
     # Adds the live test panel below the form.
     template_name = 'netbox_ingest/source_edit.html'
+    htmx_template_name = 'netbox_ingest/inc/folded_form.html'
+
+    def get_return_url(self, request, obj=None):
+        # "Create & Add Mapping" goes on to the source's first mapping.
+        if '_next' in request.POST and obj is not None and obj.pk:
+            return f"{reverse('plugins:netbox_ingest:mapping_add')}?source={obj.pk}"
+        return super().get_return_url(request, obj)
 
 
 @register_model_view(Source, 'delete')
@@ -164,6 +172,7 @@ class MappingView(generic.ObjectView):
             'owned_count': WrittenValue.objects.filter(mapping=instance).count(),
             'object_count': _object_count(instance, request.user),
             'list_url': _list_url(model, instance.object_filter),
+            'can_run': engine.may_run(request.user, instance.source) and instance.fields.exists(),
         }
 
 
@@ -183,7 +192,7 @@ def _list_url(model, params):
     """The model's NetBox list, filtered like the mapping, for a quick look."""
     from urllib.parse import urlencode
 
-    from django.urls import NoReverseMatch, reverse
+    from django.urls import NoReverseMatch
 
     from utilities.views import get_viewname
 
@@ -202,6 +211,13 @@ class MappingEditView(generic.ObjectEditView):
     queryset = Mapping.objects.all()
     form = forms.MappingForm
     template_name = 'netbox_ingest/mapping_edit.html'
+    htmx_template_name = 'netbox_ingest/inc/folded_form.html'
+
+    def get_return_url(self, request, obj=None):
+        # "Create & Add Fields" goes on to the mapping's first field.
+        if '_next' in request.POST and obj is not None and obj.pk:
+            return f"{reverse('plugins:netbox_ingest:mappingfield_add')}?mapping={obj.pk}"
+        return super().get_return_url(request, obj)
 
 
 @register_model_view(Mapping, 'delete')
@@ -258,6 +274,11 @@ class MappingFieldEditView(generic.ObjectEditView):
     queryset = MappingField.objects.all()
     form = forms.MappingFieldForm
     template_name = 'netbox_ingest/mappingfield_edit.html'
+    htmx_template_name = 'netbox_ingest/inc/folded_form.html'
+
+    def get_extra_addanother_params(self, request):
+        # "Create & Add Another" stays on the same mapping.
+        return {'mapping': request.POST.get('mapping', '')}
 
     def get_return_url(self, request, obj=None):
         if obj is not None and obj.pk and obj.mapping_id:
@@ -331,6 +352,15 @@ class RunView(generic.ObjectView):
             'can_apply': instance.can_apply and engine.may_run(request.user, instance.source),
             'active': instance.status in RunStatusChoices.ACTIVE,
         }
+
+
+@register_model_view(Run, 'status')
+class RunStatusView(ConditionalLoginRequiredMixin, View):
+    """Tells the run's page whether the run is still going, so the page can refresh itself."""
+
+    def get(self, request, pk):
+        run = get_object_or_404(Run.objects.restrict(request.user, 'view'), pk=pk)
+        return JsonResponse({'active': run.status in RunStatusChoices.ACTIVE})
 
 
 @register_model_view(Run, 'delete')

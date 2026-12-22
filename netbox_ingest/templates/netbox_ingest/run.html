@@ -30,8 +30,29 @@
 
 {% block content %}
 {% if active %}
-  <div class="alert alert-info"><i class="mdi mdi-progress-clock"></i>
-    {% trans "This run is queued or running in the background. Reload the page to see its result." %}</div>
+  <div class="alert alert-info d-flex align-items-center gap-2" role="status" id="ingest-run"
+       data-status-url="{% url 'plugins:netbox_ingest:run_status' pk=object.pk %}">
+    <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+    <span>{% trans "This run is not finished yet. The page updates by itself when it is done." %}</span>
+  </div>
+  <script>
+  (function () {
+    var url = document.getElementById('ingest-run').dataset.statusUrl;
+    var delay = 1500;
+    function check() {
+      fetch(url, {headers: {'Accept': 'application/json'}, credentials: 'same-origin'})
+        .then(function (response) { return response.ok ? response.json() : null; })
+        .then(function (data) {
+          if (data && !data.active) { window.location.reload(); return; }
+          // Slower polling for long runs, at most every 10 seconds.
+          delay = Math.min(delay * 1.3, 10000);
+          window.setTimeout(check, delay);
+        })
+        .catch(function () { window.setTimeout(check, 10000); });
+    }
+    window.setTimeout(check, delay);
+  })();
+  </script>
 {% endif %}
 {% if object.error %}
   <div class="alert alert-danger"><i class="mdi mdi-alert"></i> {{ object.error }}</div>

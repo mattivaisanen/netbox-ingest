@@ -1,0 +1,33 @@
+{% comment %}
+  Shows the fields marked by show_when() (form_sections.py) only while the
+  field they depend on has a matching value. A section with no visible field
+  is hidden with its heading. A closed section with a wrong value is opened,
+  so the browser's message about it can be seen.
+{% endcomment %}
+<script>
+(function () {
+  'use strict';
+  function update() {
+    var form = document.getElementById('form_fields');
+    form.querySelectorAll('[data-show-when]').forEach(function (field) {
+      var choice = document.getElementById(field.dataset.showWhen);
+      var row = field.closest('.row');
+      if (choice && row) row.hidden = field.dataset.showValues.split(' ').indexOf(choice.value) < 0;
+    });
+    form.querySelectorAll('.field-group').forEach(function (group) {
+      var fields = Array.from(group.querySelectorAll('[data-show-when]'));
+      // Only sections made up entirely of dependent fields can end up empty.
+      if (!fields.length || group.querySelector('[name]:not([data-show-when])')) return;
+      group.hidden = fields.every(function (field) { return field.closest('.row').hidden; });
+    });
+  }
+  // On the document, so it also works after htmx redraws the form.
+  document.addEventListener('change', update);
+  document.addEventListener('htmx:afterSettle', update);
+  document.addEventListener('invalid', function (event) {
+    var fold = event.target.closest('details');
+    if (fold) fold.open = true;
+  }, true);
+  update();
+})();
+</script>

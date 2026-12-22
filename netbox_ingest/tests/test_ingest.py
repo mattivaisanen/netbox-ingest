@@ -13,6 +13,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError
 from django.test import SimpleTestCase, TestCase
+from django.urls import reverse
 
 from core.exceptions import JobFailed
 from core.models import Job, ObjectType
@@ -340,6 +341,37 @@ class LiveTestTests(TestCase):
         self.assertEqual(self.alpha.description, '')
         self.assertFalse(WrittenValue.objects.exists())
         self.assertFalse(Run.objects.exists())
+
+
+class SetupFlowTests(TestCase):
+    """From a new source to its fields with the forms' main buttons."""
+
+    def test_source_to_field(self):
+        self.client.force_login(get_user_model().objects.create(username='admin', is_superuser=True))
+        add = 'plugins:netbox_ingest:{}_add'
+        response = self.client.post(reverse(add.format('source')), {
+            'name': 'assets', 'url': 'https://api.invalid/sites', 'fetch_mode': 'bulk', 'method': 'GET',
+            'format': 'json', 'auth_type': 'none', 'pagination': 'none', '_next': '1',
+        })
+        source = Source.objects.get()
+        self.assertRedirects(response, f"{reverse(add.format('mapping'))}?source={source.pk}")
+
+        response = self.client.post(reverse(add.format('mapping')), {
+            'source': source.pk, 'name': 'sites', 'object_type': ContentType.objects.get_for_model(Site).pk,
+            'weight': 100, 'object_key_field': 'name', 'record_key_path': 'site', '_next': '1',
+        })
+        mapping = Mapping.objects.get()
+        field_url = f"{reverse(add.format('mappingfield'))}?mapping={mapping.pk}"
+        self.assertRedirects(response, field_url)
+
+        # The NetBox field is a list; a field that can't be written is still explained.
+        choices = dict(self.client.get(field_url).context['form'].fields['target'].choices)
+        self.assertIn('description', choices)
+        self.assertNotIn('tenant', choices)
+        data = {'mapping': mapping.pk, 'value_path': 'x', 'transform': 'none', '_addanother': '1'}
+        response = self.client.post(field_url, {**data, 'target': 'tenant'})
+        self.assertContains(response, 'links to another object')
+        self.assertRedirects(self.client.post(field_url, {**data, 'target': 'description'}), field_url)
 
 
 class SecretEnvTests(TestCase):

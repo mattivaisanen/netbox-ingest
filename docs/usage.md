@@ -4,8 +4,13 @@ A **source** is one API endpoint. Its **mappings** say which NetBox objects
 the records belong to, and each mapping's **fields** say which value goes
 where. A **run** fetches, matches, compares and writes, and keeps a report.
 
-Start with a source, use its live test to see a record, add a mapping and its
-fields, and do a dry run. Set a schedule once the dry run looks right.
+Start with a source and use its live test to see a record. **Create & Add
+Mapping** goes on to the mapping, and **Create & Add Fields** from there to
+its fields. The mapping's page then has a **Dry Run** button. Set a schedule
+once the dry run looks right.
+
+The forms show the settings that your choices need. Limits, headers and other
+rarely used settings are under headings that open on click.
 
 ## The parts
 

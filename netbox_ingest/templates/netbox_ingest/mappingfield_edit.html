@@ -1,7 +1,13 @@
 {% extends 'generic/object_edit.html' %}
+{% load i18n %}
+
+{% block form %}
+  {% include 'netbox_ingest/inc/folded_form.html' %}
+{% endblock form %}
 
 {% block content %}
   {{ block.super }}
+  {% include 'netbox_ingest/inc/show_when.html' %}
   {% url 'plugins:netbox_ingest:mappingfield_livetest' as test_url %}
   {% include 'netbox_ingest/livetest/panel.html' with kind='object' %}
 {% endblock content %}
