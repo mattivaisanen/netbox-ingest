@@ -9,9 +9,9 @@ Context: object, test_url, kind ('source' or 'object').
   <div class="card-body">
     <p class="text-muted">
       {% if kind == 'source' %}
-        {% trans "Calls the API with the values in the form above, saved or not. The first page only; nothing is written." %}
+        {% trans "Sends a request to the API with the values in the form above. You do not need to save the form first. Only the first page is read, and no data is written." %}
       {% else %}
-        {% trans "Runs one NetBox object through fetch, match and transform with the values in the form above, and shows what a run would do. Nothing is written." %}
+        {% trans "Tests the mapping for one NetBox object with the values in the form above, and shows what a run would do. No data is written." %}
       {% endif %}
     </p>
     <div id="live-test-inputs" class="row g-2 align-items-end">
@@ -19,7 +19,7 @@ Context: object, test_url, kind ('source' or 'object').
       {% if kind == 'source' %}
         <div class="col-12 col-md-4">
           <label class="form-label" for="live-test-key">{% trans "Object key" %}</label>
-          <input type="text" class="form-control" name="_test_key" id="live-test-key" placeholder="{% trans 'Per object: fills {key}' %}">
+          <input type="text" class="form-control" name="_test_key" id="live-test-key" placeholder="{% trans 'Required for URLs with {key}' %}">
         </div>
         <div class="col-auto">
           <button type="button" class="btn btn-outline-primary"
@@ -36,13 +36,13 @@ Context: object, test_url, kind ('source' or 'object').
       {% else %}
         <div class="col-12 col-md-4">
           <label class="form-label" for="live-test-object">{% trans "NetBox object" %}</label>
-          <input type="text" class="form-control" name="_test_object" id="live-test-object" placeholder="{% trans 'Its key, or #ID' %}">
+          <input type="text" class="form-control" name="_test_object" id="live-test-object" placeholder="{% trans 'Object key, or # and the ID' %}">
         </div>
         <div class="col-auto">
           <button type="button" class="btn btn-outline-primary"
                   hx-post="{{ test_url }}" hx-include="form.object-edit, #live-test-inputs"
                   hx-target="#live-test-result" hx-swap="innerHTML" hx-indicator="#live-test-spinner">
-            <i class="mdi mdi-flask-outline"></i> {% trans "Test Against Object" %}
+            <i class="mdi mdi-flask-outline"></i> {% trans "Test with Object" %}
           </button>
         </div>
       {% endif %}

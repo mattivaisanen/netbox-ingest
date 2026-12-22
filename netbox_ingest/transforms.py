@@ -41,7 +41,7 @@ def config_error(field):
         try:
             SandboxedEnvironment().parse(field.expression)
         except TemplateSyntaxError as exc:
-            return f'Template error: {exc}'
+            return f'The template has an error: {exc}'
     return ''
 
 
@@ -51,7 +51,7 @@ def replacement_error(pattern, replacement):
         # sub() reads the replacement even when nothing matches.
         compile_regex(pattern).sub(replacement or '', '')
     except (re.error, IndexError) as exc:
-        return f'Invalid replacement: {exc}'
+        return f'The replacement is not valid: {exc}'
     return ''
 
 
@@ -76,7 +76,7 @@ def apply(field, value, record=None, key=None):
             try:
                 return match.expand(field.replacement)
             except (re.error, IndexError) as exc:
-                raise TransformError(f'Invalid replacement: {exc}') from exc
+                raise TransformError(f'The replacement is not valid: {exc}') from exc
         result = match.group(1) if match.re.groups else match.group(0)
         # None: the group took no part in the match, as in "(up)|down".
         return SKIP if result is None else result
@@ -96,7 +96,7 @@ def apply(field, value, record=None, key=None):
         except JobTimeoutException:
             raise
         except Exception as exc:  # noqa: BLE001 - shown in the report
-            raise TransformError(f'Template failed: {exc}') from exc
+            raise TransformError(f'The template failed: {exc}') from exc
         result = result.strip()
         return result if result != '' else SKIP
     raise TransformError(f'Unknown transform {kind}')

@@ -16,7 +16,7 @@
     <form action="{% url 'plugins:netbox_ingest:source_run' pk=object.pk %}" method="post" class="d-inline">
       {% csrf_token %}
       <input type="hidden" name="dry_run" value="false">
-      <button type="submit" class="btn btn-primary" title="{% trans 'Fetch and write without a dry run' %}">
+      <button type="submit" class="btn btn-primary" title="{% trans 'Get the data and write it to NetBox without a dry run' %}">
         <i class="mdi mdi-play"></i> {% trans "Run Now" %}
       </button>
     </form>
@@ -77,8 +77,8 @@
             {% if next_run %}<span class="text-muted">&middot; {% trans "next" %} {{ next_run|isodatetime:"minutes" }}</span>
             {% elif not object.enabled %}<span class="text-muted">&middot; {% trans "paused (disabled)" %}</span>{% endif %}
           {% else %}<span class="text-muted">{% trans "manually only" %}</span>{% endif %}</td></tr>
-        <tr><th scope="row">{% trans "Writes as" %}</th><td>{% if object.owner %}{{ object.owner }}{% else %}<span class="text-danger">{% trans "nobody: save the source to own it" %}</span>{% endif %}
-          <div class="small text-muted">{% trans "Scheduled runs write with this person's permissions: whoever last changed the source, a mapping or a field." %}</div></td></tr>
+        <tr><th scope="row">{% trans "Uses permissions of" %}</th><td>{% if object.owner %}{{ object.owner }}{% else %}<span class="text-danger">{% trans "no owner. Save the source to become its owner" %}</span>{% endif %}
+          <div class="small text-muted">{% trans "Scheduled runs use the permissions of the last user who changed the source, a mapping or a field." %}</div></td></tr>
         <tr><th scope="row">{% trans "Requests per second" %}</th><td>{{ object.requests_per_second|placeholder }}</td></tr>
         <tr><th scope="row">{% trans "Parallel requests" %}</th><td>{{ object.concurrency|placeholder }}</td></tr>
         <tr><th scope="row">{% trans "Timeout" %}</th><td>{% if object.timeout %}{{ object.timeout }} s{% else %}{{ ''|placeholder }}{% endif %}</td></tr>

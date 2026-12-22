@@ -65,6 +65,8 @@ def check_settings(app_configs, **kwargs):
     for number, key in enumerate(IngestConfig.default_settings, start=1):
         text = problem(key, get_plugin_config(PLUGIN, key))
         if text:
-            warnings.append(Warning(f'{key} {text}.', hint='Fix it in PLUGINS_CONFIG; a safe value is used until then.',
+            warnings.append(Warning(f'{key} {text}.', hint=(
+                'Correct it in PLUGINS_CONFIG. Until then, a safe value is used.'
+            ),
                                     id=f'{PLUGIN}.W{number:03}'))
     return warnings

@@ -35,7 +35,7 @@ rarely used settings are under headings that open on click.
   test panel that works on the values being edited, before they are saved.
   *Test Endpoint* shows the status, timing, size and first record of a
   call; *Test Authentication* says whether the API accepts the credentials
-  (and whether it needs them at all); *Test Against Object* runs one NetBox
+  (and whether it needs them at all); *Test with Object* runs one NetBox
   object through fetch, match and transform and shows what a run would
   write into each field. Tests call the API but write nothing, and
   stop after 30 seconds; use a dry run for a large source.
@@ -87,7 +87,7 @@ checked: a value another object already has is reported and not written.
 Changes to sources, mappings and fields have no change log rows either. That
 is deliberate: such rows would point at the plugin's records and break NetBox
 pages once the plugin is removed. A source shows who last changed it
-("Writes as").
+("Uses permissions of").
 
 ## Permissions
 

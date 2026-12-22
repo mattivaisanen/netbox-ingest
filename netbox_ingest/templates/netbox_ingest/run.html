@@ -18,7 +18,7 @@
   {% if can_apply %}
     <form action="{% url 'plugins:netbox_ingest:run_apply' pk=object.pk %}" method="post" class="d-inline">
       {% csrf_token %}
-      <button type="submit" class="btn btn-primary" title="{% trans 'Write the planned values that NetBox still holds as the dry run saw them' %}">
+      <button type="submit" class="btn btn-primary" title="{% trans 'Write the values from the dry run. Values that were changed in NetBox after the dry run are skipped' %}">
         <i class="mdi mdi-check-bold"></i> {% trans "Apply" %}
       </button>
     </form>
@@ -33,7 +33,7 @@
   <div class="alert alert-info d-flex align-items-center gap-2" role="status" id="ingest-run"
        data-status-url="{% url 'plugins:netbox_ingest:run_status' pk=object.pk %}">
     <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
-    <span>{% trans "This run is not finished yet. The page updates by itself when it is done." %}</span>
+    <span>{% trans "This run is not finished yet. The page is updated automatically when the run is finished." %}</span>
   </div>
   <script>
   (function () {
@@ -69,9 +69,9 @@
           {% endfor %}
         </div>
         <p class="text-muted small mt-3 mb-0">
-          {% blocktrans with m=matched u=unchanged %}{{ m }} objects matched; {{ u }} field values were already up to date (not listed).{% endblocktrans %}
-          {% if object.dry_run and not object.applied %}{% trans "Nothing was written: apply to write the planned values." %}{% endif %}
-          {% if hidden %}{% blocktrans with n=hidden %}{{ n }} rows are not shown: they are about objects you may not view.{% endblocktrans %}{% endif %}
+          {% blocktrans with m=matched u=unchanged %}Objects matched: {{ m }}. Field values that were already correct: {{ u }} (not listed).{% endblocktrans %}
+          {% if object.dry_run and not object.applied %}{% trans "No data was written. Click Apply to write the planned values." %}{% endif %}
+          {% if hidden %}{% blocktrans with n=hidden %}{{ n }} rows are not shown because you do not have permission to view their objects.{% endblocktrans %}{% endif %}
         </p>
       </div>
     </div>

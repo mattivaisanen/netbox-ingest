@@ -16,7 +16,7 @@
     <table class="table table-sm table-hover">
       <thead><tr>
         <th>{% trans "Field" %}</th><th>{% trans "Value path" %}</th><th>{% trans "API value" %}</th>
-        <th>{% trans "Now in NetBox" %}</th><th>{% trans "Would become" %}</th><th>{% trans "Result" %}</th>
+        <th>{% trans "Current value" %}</th><th>{% trans "New value" %}</th><th>{% trans "Result" %}</th>
       </tr></thead>
       {% for f in result.fields %}
         <tr>
@@ -30,7 +30,7 @@
       {% endfor %}
     </table>
   {% else %}
-    <p class="text-muted">{% trans "The mapping has no enabled fields yet. Save it and add fields to see the values a run would write." %}</p>
+    <p class="text-muted">{% trans "The mapping has no enabled fields yet. Save the mapping and add fields to see the values that a run would write." %}</p>
   {% endif %}
   <details>
     <summary>{% trans "Matched record" %}</summary>

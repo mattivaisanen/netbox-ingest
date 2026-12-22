@@ -26,8 +26,8 @@ class FetchModeChoices(ChoiceSet):
     PER_OBJECT = 'per-object'
 
     CHOICES = (
-        (BULK, _('Bulk: fetch all records once, then match')),
-        (PER_OBJECT, _('Per object: one request per NetBox object')),
+        (BULK, _('All records: get all records once, then match them')),
+        (PER_OBJECT, _('Per object: send one request for each NetBox object')),
     )
 
 
@@ -118,15 +118,15 @@ class ItemStatusChoices(ChoiceSet):
     FAILED = 'failed'
 
     CHOICES = (
-        (PLANNED, _('Would write'), 'cyan'),
+        (PLANNED, _('To be written'), 'cyan'),
         (WRITTEN, _('Written'), 'green'),
         (EDITED, _('Skipped: edited in NetBox'), 'gray'),
-        (FOREIGN, _('Skipped: not written by the plugin'), 'gray'),
-        (STALE, _('Skipped: changed since dry run'), 'gray'),
+        (FOREIGN, _('Skipped: not written by this plugin'), 'gray'),
+        (STALE, _('Skipped: changed after the dry run'), 'gray'),
         (INVALID, _('Invalid value'), 'red'),
-        (NO_VALUE, _('No value in record'), 'gray'),
-        (NO_DATA, _('No record for object'), 'gray'),
-        (UNMATCHED, _('Record matches no object'), 'gray'),
-        (AMBIGUOUS, _('Ambiguous match'), 'purple'),
+        (NO_VALUE, _('No value in the record'), 'gray'),
+        (NO_DATA, _('No record for this object'), 'gray'),
+        (UNMATCHED, _('No object for this record'), 'gray'),
+        (AMBIGUOUS, _('More than one match'), 'purple'),
         (FAILED, _('Request failed'), 'red'),
     )

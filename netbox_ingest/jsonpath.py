@@ -40,7 +40,7 @@ def parse(path):
     while pos < len(path):
         match = _TOKEN.match(path, pos)
         if not match or match.end() == pos:
-            raise PathError(f'Cannot read the path at "{path[pos:]}".')
+            raise PathError(f'The path is not valid at "{path[pos:]}".')
         if match.group('index') is not None:
             parts.append(int(match.group('index')))
         elif match.group('q'):

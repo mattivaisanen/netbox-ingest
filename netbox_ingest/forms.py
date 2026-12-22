@@ -25,9 +25,10 @@ class SourceForm(FoldedFormMixin, forms.ModelForm):
     secret = forms.CharField(
         label=_('Secret'), required=False, strip=False,
         widget=forms.PasswordInput(attrs={'autocomplete': 'new-password'}, render_value=False),
-        help_text=_('Password, token, API key or client secret. Stored encrypted and never shown again.'),
+        help_text=_('A password, token, API key or client secret. It is stored encrypted and is never shown '
+                    'again.'),
     )
-    clear_secret = forms.BooleanField(label=_('Remove the stored secret'), required=False)
+    clear_secret = forms.BooleanField(label=_('Delete the stored secret'), required=False)
     format = forms.ChoiceField(label=_('Format'), choices=parsers.choices, initial='json')
     headers = JSONField(label=_('Headers'), required=False)
 
@@ -41,7 +42,7 @@ class SourceForm(FoldedFormMixin, forms.ModelForm):
         FieldSet('interval', name=_('Schedule')),
         FoldedFieldSet('method', 'body', 'headers', 'format', 'verify_tls', 'timeout', 'requests_per_second',
                        'concurrency', name=_('Request Options and Limits')),
-        FoldedFieldSet('description', 'enabled', name=_('More About the Source')),
+        FoldedFieldSet('description', 'enabled', name=_('Additional Information')),
     )
 
     class Meta:
@@ -61,15 +62,18 @@ class SourceForm(FoldedFormMixin, forms.ModelForm):
         super().__init__(*args, **kwargs)
         if self.instance.pk and self.instance.secret_ciphertext:
             self.fields['secret'].help_text = _(
-                'A secret is stored. Leave empty to keep it. Enter it again when a URL changes to another host.')
+                'A secret is stored. Leave blank to keep it. If you change a URL to another host, you must '
+                'enter the secret again.')
         else:
             del self.fields['clear_secret']
         # Show what applies when a limit is left empty.
         from .settings import get_setting
 
-        self.fields['requests_per_second'].help_text = _('Empty: {n} (the administrator\'s limit).').format(
+        self.fields['requests_per_second'].help_text = _('Leave blank to use {n}, the limit set by the '
+                                                         'administrator.').format(
             n=get_setting('max_requests_per_second'))
-        self.fields['concurrency'].help_text = _('Per object only. Empty: {n} (the administrator\'s limit).').format(
+        self.fields['concurrency'].help_text = _('Used only when the fetch mode is "Per object". Leave blank '
+                                                 'to use {n}, the limit set by the administrator.').format(
             n=get_setting('max_concurrency'))
 
     def dependent_fields(self):
@@ -112,7 +116,7 @@ class MappingForm(FoldedFormMixin, forms.ModelForm):
     source = DynamicModelChoiceField(label=_('Source'), queryset=Source.objects.all())
     object_type = forms.ModelChoiceField(
         label=_('Object type'), queryset=ContentType.objects.none(),
-        help_text=_('Every object this mapping writes is of this type.'),
+        help_text=_('This mapping writes values to objects of this type.'),
     )
     object_filter = JSONField(label=_('Object filter'), required=False)
 

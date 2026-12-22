@@ -50,7 +50,10 @@ LOCK_CLASS = 0x1A6E57
 SLOT_LOCK = 0
 
 TAKEN = 'Another object already has this value, and it must be unique.'
-REFUSED = 'The database refused this value: it breaks a rule of the model, such as a unique combination of fields.'
+REFUSED = (
+    'The database did not accept this value because it breaks a rule of the model, for example a unique '
+    'combination of fields.'
+)
 
 UNCHANGED = 'unchanged'
 WRITE = 'write'
@@ -75,13 +78,13 @@ def decide(current, new, written, overwrite_foreign=False):
         if targets.same(current, written.value):
             return WRITE, ''
         if overwrite_foreign:
-            return WRITE, 'Replaced a value edited in NetBox (overwrite is on).'
-        return S.EDITED, f'Edited in NetBox since the plugin wrote {json.dumps(written.value)}.'
+            return WRITE, 'A value that was edited in NetBox was replaced (overwrite is enabled).'
+        return S.EDITED, f'Edited in NetBox after the plugin wrote {json.dumps(written.value)}.'
     if targets.is_empty(current):
         return WRITE, ''
     if overwrite_foreign:
-        return WRITE, 'Replaced a value the plugin had not written (overwrite is on).'
-    return S.FOREIGN, 'The current value was not written by the plugin.'
+        return WRITE, 'A value that the plugin did not write was replaced (overwrite is enabled).'
+    return S.FOREIGN, 'The plugin did not write the current value.'
 
 
 #
@@ -110,8 +113,10 @@ class Report:
         if len(self.items) >= self.max_rows and status != S.PLANNED:
             if not self.truncated:
                 self.truncated = True
-                self.log('warning', f'The report keeps {self.max_rows} rows (max_report_rows); '
-                                    f'the counts include everything.')
+                self.log('warning', (
+                    f'The report shows only {self.max_rows} rows (max_report_rows). The totals include all '
+                    'rows.'
+                ))
             return None
         item = RunItem(run=self.run, status=status, **fields)
         self.items.append(item)
@@ -169,12 +174,12 @@ def may_run(user, source):
 def user_error(user, source):
     """A message when user may not run source at all, else ''."""
     if user is None:
-        return ('The source has no owner. Save the source once: whoever saves it becomes its owner, and '
-                'its runs write with that person\'s permissions.')
+        return ('The source has no owner. Save the source to become its owner. Its runs then use your '
+                'permissions.')
     if not user.is_active:
-        return f'The source\'s owner {user} is no longer active. Save the source to take it over.'
+        return f'The owner of the source, {user}, is no longer active. Save the source to become its owner.'
     if not may_run(user, source):
-        return f'{user} may not run this source (netbox_ingest.run_source).'
+        return f'{user} does not have permission to run this source (netbox_ingest.run_source).'
     return ''
 
 
@@ -224,7 +229,7 @@ def reap_stale_runs(exclude=None):
         else:
             reaped += run.update(
                 status=RunStatusChoices.FAILED, finished=timezone.now(),
-                error='The NetBox worker stopped before the run finished (restarted or killed).'
+                error='The NetBox worker stopped before the run was finished.'
                 if other.status == RunStatusChoices.RUNNING else 'The job was lost before it started.')
     if reaped:
         logger.warning('Freed %s run(s) whose worker or job was gone.', reaped)
@@ -255,7 +260,7 @@ def execute(run):
     run.started = timezone.now()
 
     if not _try_lock(source.pk):
-        return _finish(run, report, RunStatusChoices.SKIPPED, 'Another run of this source is still going.')
+        return _finish(run, report, RunStatusChoices.SKIPPED, 'Another run of this source is still in progress.')
     try:
         user = acting_user(run)
         message = user_error(user, source)
@@ -263,8 +268,9 @@ def execute(run):
             return _finish(run, report, RunStatusChoices.SKIPPED, message)
         if not _claim_slot(run):
             return _finish(run, report, RunStatusChoices.SKIPPED,
-                           f'{get_setting("max_concurrent_runs")} runs were already going (max_concurrent_runs).')
-        report.log('info', f'Writing with the permissions of {user}.')
+                           f"{get_setting('max_concurrent_runs')} runs were already in progress "
+                           "(max_concurrent_runs).")
+        report.log('info', f'The run uses the permissions of {user}.')
         _note_approval(report)
         started = time.monotonic()
         client = None
@@ -293,8 +299,10 @@ def _note_approval(report):
     from django.apps import apps
 
     if apps.is_installed('netbox_change_approval'):
-        report.log('warning', 'netbox-change-approval is installed, but ingest writes are bulk updates that '
-                              'it does not see: they are not sent for approval.')
+        report.log('warning', (
+            'netbox-change-approval is installed, but values written by Ingest are bulk updates and are not '
+            'sent for approval.'
+        ))
 
 
 def _finish(run, report, status, error=''):
@@ -330,14 +338,14 @@ def _execute(run, source, client, report, user):
     if source.fetch_mode == FetchModeChoices.BULK:
         records = client.fetch_all(source.url, source.records_path, body=body, log=report.log)
         run.stats = {'records': len(records)}
-        report.log('info', f'Fetched {len(records)} records.')
+        report.log('info', f'Records received: {len(records)}.')
 
     # Per-object responses, shared between mappings that ask for the same URL.
     cache = {}
     for mapping in mappings:
         model = mapping.model
         if model is None:
-            report.log('error', f'{mapping.name}: its model is no longer installed; skipped.')
+            report.log('error', f'{mapping.name}: skipped because its model is no longer installed.')
             continue
         message = targets.model_error(model)
         if message:
@@ -345,7 +353,10 @@ def _execute(run, source, client, report, user):
             continue
         meta = model._meta
         if not user.has_perm(f'{meta.app_label}.change_{meta.model_name}'):
-            report.log('error', f'{mapping.name}: {user} may not change {meta.verbose_name_plural}; skipped.')
+            report.log('error', (
+                f'{mapping.name}: skipped because {user} does not have permission to change '
+                f'{meta.verbose_name_plural}.'
+            ))
             continue
         fields = [f for f in mapping.fields.all() if f.enabled]
         resolved = []
@@ -355,7 +366,7 @@ def _execute(run, source, client, report, user):
             except targets.TargetError as exc:
                 report.log('error', f'{mapping.name}: {exc} The field is skipped.')
         if not resolved:
-            report.log('warning', f'{mapping.name}: no enabled fields; skipped.')
+            report.log('warning', f'{mapping.name}: skipped because it has no enabled fields.')
             continue
         object_type = ContentType.objects.get_for_model(model)
         filtered = matching.filtered_queryset(model, mapping.object_filter)
@@ -363,7 +374,10 @@ def _execute(run, source, client, report, user):
         if not user.is_superuser:
             hidden = filtered.count() - queryset.count()
             if hidden:
-                report.log('warning', f'{mapping.name}: {hidden} objects left out: {user} may not change them.')
+                report.log('warning', (
+                    f'{mapping.name}: {hidden} objects were skipped because {user} does not have permission '
+                    'to change them.'
+                ))
         if records is not None:
             matched = _match_bulk(mapping, object_type, queryset, records, report)
         else:
@@ -382,7 +396,7 @@ def fetch_lookup(source, client, report):
         value = jsonpath.get(row, source.lookup_value_path, default=None)
         if key is not None and value is not None and not isinstance(value, (dict, list)):
             pairs.append((key, value))
-    report.log('info', f'Lookup: {len(pairs)} usable records of {len(rows)}.')
+    report.log('info', f'Lookup: {len(pairs)} of {len(rows)} records can be used.')
     return pairs
 
 
@@ -420,14 +434,16 @@ def _match_bulk(mapping, object_type, queryset, records, report):
         else:
             for pk in pks:
                 report.add(S.NO_DATA, mapping=mapping, object_type=object_type, object_id=pk, key=key,
-                           message='No record has this key; the object is left alone.')
+                           message='No record has this key. The object was not changed.')
     for key in index.keys() - objects.keys():
         report.add(S.UNMATCHED, mapping=mapping, key=key[:300], message='No object has this key.')
     if keyless:
-        report.log('warning', f'{mapping.name}: {len(keyless)} records have no key at '
-                              f'"{mapping.record_key_path}" and were not matched.')
+        report.log('warning', (
+            f'{mapping.name}: {len(keyless)} records have no key at "{mapping.record_key_path}" and were not '
+            'matched.'
+        ))
     report.counts['matched'] += len(matched)
-    report.log('info', f'{mapping.name}: {len(matched)} objects matched.')
+    report.log('info', f'{mapping.name}: objects matched: {len(matched)}.')
     return matched
 
 
@@ -474,14 +490,17 @@ def _match_per_object(mapping, object_type, queryset, source, client, lookup, ca
                 jsonpath.get(r, mapping.record_key_path), mapping.record_key_regex, mapping.ignore_case) == wanted_key]
         if not records:
             report.add(S.NO_DATA, mapping=mapping, object_type=object_type, object_id=pk, key=key or '',
-                       message='The response has no record.')
+                       message='The response contains no records.')
         elif len(records) > 1:
             report.add(S.AMBIGUOUS, mapping=mapping, object_type=object_type, object_id=pk, key=key or '',
-                       message=f'The response has {len(records)} records; set the record key path to pick one.')
+                       message=(
+                           f'The response contains {len(records)} records. Set the record key path to select '
+                           'one.'
+                       ))
         else:
             matched[pk] = (key, records[0])
     report.counts['matched'] += len(matched)
-    report.log('info', f'{mapping.name}: {len(pending)} requests, {len(matched)} objects matched.')
+    report.log('info', f'{mapping.name}: requests: {len(pending)}, objects matched: {len(matched)}.')
     return matched
 
 
@@ -497,7 +516,9 @@ def _desired_values(mapping, object_type, resolved, matched, report):
             common = dict(mapping=mapping, object_type=object_type, object_id=pk, key=str(key or '')[:300],
                           target=field.target)
             if raw is jsonpath.MISSING or raw is None:
-                report.add(S.NO_VALUE, message=f'"{field.value_path}" is empty or missing; left alone.', **common)
+                report.add(S.NO_VALUE, message=(
+                    f'"{field.value_path}" is empty or missing. The value was not changed.'
+                ), **common)
                 continue
             try:
                 value = transforms.apply(field, raw, record=record, key=key)
@@ -506,7 +527,7 @@ def _desired_values(mapping, object_type, resolved, matched, report):
                 continue
             if value is transforms.SKIP:
                 report.add(S.NO_VALUE, new=targets.jsonable(raw),
-                           message='The transform gave no value; left alone.', **common)
+                           message='The transform returned no value. The value was not changed.', **common)
                 continue
             try:
                 values[field.target] = target.convert(value)
@@ -668,7 +689,7 @@ def apply(run, user):
     Run.objects.filter(pk=run.pk).update(status=RunStatusChoices.APPLYING)
     if not _try_lock(run.source_id):
         Run.objects.filter(pk=run.pk).update(status=RunStatusChoices.DRY_RUN)
-        raise RunError('Another run of this source is going; try again when it ends.')
+        raise RunError('Another run of this source is in progress. Try again when it is finished.')
     try:
         items = list(run.items.filter(status=S.PLANNED).select_related('mapping', 'object_type'))
         counts = defaultdict(int)
@@ -687,7 +708,7 @@ def apply(run, user):
         run.applied = timezone.now()
         run.applied_by = user
         run.log = list(run.log) + [{'level': 'info', 'message': (
-            f'Applied by {user}: {counts[S.WRITTEN]} written, {counts[S.STALE]} changed since the dry run.')}]
+            f'Applied by {user}: {counts[S.WRITTEN]} written, {counts[S.STALE]} changed after the dry run.')}]
         run.save()
         return counts
     except Exception:
@@ -704,7 +725,7 @@ def _apply_items(run, items, counts, user):
     model = object_type.model_class()
     message = targets.model_error(model)
     if not message and not user.has_perm(f'{model._meta.app_label}.change_{model._meta.model_name}'):
-        message = f'{user} may not change {model._meta.verbose_name_plural}.'
+        message = f'{user} does not have permission to change {model._meta.verbose_name_plural}.'
     if message:
         for item in items:
             item.status, item.message = S.FAILED, message
@@ -734,12 +755,12 @@ def _apply_items(run, items, counts, user):
                 if isinstance(target, Exception) or row is None:
                     item.status = S.FAILED
                     item.message = str(target) if isinstance(target, Exception) else \
-                        f'The object was deleted, or {user} may not change it.'
+                        f'The object was deleted, or {user} does not have permission to change it.'
                     counts[item.status] += 1
                     continue
                 current = target.read(row)
                 if targets.same(current, item.new):
-                    item.status, item.message = S.WRITTEN, 'Already had this value.'
+                    item.status, item.message = S.WRITTEN, 'The object already had this value.'
                 elif targets.same(current, item.old):
                     try:
                         value = target.convert(item.new)
@@ -759,7 +780,7 @@ def _apply_items(run, items, counts, user):
                         continue
                 else:
                     item.status = S.STALE
-                    item.message = 'Changed in NetBox after the dry run; left alone.'
+                    item.message = 'The value was changed in NetBox after the dry run, so it was not written.'
                     counts[item.status] += 1
                     continue
                 counts[item.status] += 1

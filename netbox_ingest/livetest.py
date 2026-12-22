@@ -73,7 +73,7 @@ def endpoint(source, key='', secret=None):
     """
     out = {'test': 'endpoint'}
     if needs_key(source) and not key:
-        out['error'] = _('This URL has a placeholder: enter an object key to test it.')
+        out['error'] = _('This URL contains a placeholder. Enter an object key to test it.')
         return out
     client = None
     try:
@@ -104,9 +104,9 @@ def endpoint(source, key='', secret=None):
 
         # Where the records are, and a sample of the first one.
         if source.records_path and jsonpath.get(data, source.records_path, default=None) is None:
-            out['records_warning'] = _('Nothing at the records path "{path}".').format(path=source.records_path)
+            out['records_warning'] = _('No records were found at the path "{path}".').format(path=source.records_path)
             if isinstance(data, dict):
-                out['records_warning'] += ' ' + _('The response has: {keys}.').format(
+                out['records_warning'] += ' ' + _('The response contains: {keys}.').format(
                     keys=', '.join(str(k) for k in list(data)[:30]))
         records = client.records_of(data, source.records_path)
         out['record_count'] = len(records)
@@ -133,14 +133,14 @@ def _explain(exc):
     status = getattr(exc, 'status', None)
     if getattr(exc, 'token', False):
         if status in (400, 401, 403):
-            return _('The token URL refused the client ID or secret (HTTP {status}).').format(status=status)
+            return _('The token URL did not accept the client ID or secret (HTTP {status}).').format(status=status)
         return _('The token request failed: {error}').format(error=exc)
     if status == 401:
-        return _('The API rejected the credentials (HTTP 401). Check the username, the secret and, for API keys, '
-                 'the header or parameter name.')
+        return _('The API did not accept the credentials (HTTP 401). Check the username and the secret. For '
+                 'API keys, also check the name of the header or parameter.')
     if status == 403:
-        return _('Access denied (HTTP 403). The credentials are wrong, or they are not allowed to read this '
-                 'endpoint.')
+        return _('Access was denied (HTTP 403). The credentials are wrong, or they do not have permission to '
+                 'read this endpoint.')
     return str(exc)
 
 
@@ -159,7 +159,7 @@ def authentication(source, key='', secret=None):
             url, body = source.lookup_url, None
         else:
             out['ok'] = None
-            out['message'] = _('This URL has a placeholder: enter an object key to test it.')
+            out['message'] = _('This URL contains a placeholder. Enter an object key to test it.')
             return out
     out['url'] = url
 
@@ -175,7 +175,7 @@ def authentication(source, key='', secret=None):
             out['message'] = str(exc)
             return out
         if not secret:
-            out['steps'].append(('warning', _('No secret is set; the request is sent with an empty one.')))
+            out['steps'].append(('warning', _('No secret is set, so the request is sent without one.')))
 
     client = None
     try:
@@ -184,7 +184,7 @@ def authentication(source, key='', secret=None):
         if source.auth_type == AuthTypeChoices.OAUTH2:
             started = time.monotonic()
             client._oauth_token()
-            out['steps'].append(('success', _('Token received from the token URL in {s} s.').format(
+            out['steps'].append(('success', _('The token was received in {s} s.').format(
                 s=round(time.monotonic() - started, 2))))
         started = time.monotonic()
         _data, response = client.request(url, body=body)
@@ -203,7 +203,7 @@ def authentication(source, key='', secret=None):
 
     if source.auth_type == AuthTypeChoices.NONE:
         out['ok'] = True
-        out['message'] = _('The API answered HTTP {status} without credentials.').format(
+        out['message'] = _('The API returned HTTP {status} without credentials.').format(
             status=out['status_code'])
         return out
 
@@ -215,13 +215,13 @@ def authentication(source, key='', secret=None):
         client = _client(anonymous)
         client.request(url, body=body)
         out['ok'] = None
-        out['message'] = _('The API accepted the request, but it also answers without credentials, so this does '
-                           'not prove they are right.')
+        out['message'] = _('The API accepted the request. However, it also accepts requests without '
+                           'credentials, so this test does not confirm that your credentials are correct.')
     except http.FetchError as exc:
         out['ok'] = True
-        out['message'] = _('The credentials work.')
+        out['message'] = _('The credentials are correct.')
         if exc.status in (401, 403):
-            out['steps'].append(('success', _('Without them the API answers HTTP {status}.').format(
+            out['steps'].append(('success', _('Without credentials, the API returns HTTP {status}.').format(
                 status=exc.status)))
     finally:
         if client is not None:
@@ -245,7 +245,7 @@ def find_object(mapping, text, user=None):
         return None, targets.model_error(model)
     text = (text or '').strip()
     if not text:
-        return None, _('Enter an object to test against.')
+        return None, _('Enter an object to test with.')
     try:
         queryset = matching.filtered_queryset(model, mapping.object_filter)
     except matching.FilterError as exc:
@@ -255,7 +255,7 @@ def find_object(mapping, text, user=None):
     if text.startswith('#') and text[1:].isdecimal():
         obj = queryset.filter(pk=int(text[1:])).first()
         if obj is None:
-            return None, _('No {model} with ID {id} passes the object filter.').format(
+            return None, _('No {model} with the ID {id} matches the object filter.').format(
                 model=model._meta.verbose_name, id=text[1:])
         return obj, ''
     wanted = matching.make_key(text, ignore_case=mapping.ignore_case)
@@ -266,10 +266,10 @@ def find_object(mapping, text, user=None):
         return None, str(exc)
     pks = keys.get(wanted, [])
     if not pks:
-        return None, _('No {model} has the key "{key}" in {field} (after the object filter).').format(
+        return None, _('No {model} that matches the object filter has the key "{key}" in {field}.').format(
             model=model._meta.verbose_name, key=text, field=mapping.object_key_field)
     if len(pks) > 1:
-        return None, _('{n} objects have this key; use #<ID> to pick one.').format(n=len(pks))
+        return None, _('{n} objects have this key. Enter #<ID> to select one.').format(n=len(pks))
     return queryset.get(pk=pks[0]), ''
 
 
@@ -292,7 +292,7 @@ def object_preview(mapping, fields, obj, secret=None):
         lookup = engine.fetch_lookup(source, client, report) if source.lookup_url else None
         if source.fetch_mode == FetchModeChoices.BULK:
             records = client.fetch_all(source.url, source.records_path, body=http.body_for(source), log=report.log)
-            report.log('info', _('Fetched {n} records.').format(n=len(records)))
+            report.log('info', _('Records received: {n}.').format(n=len(records)))
             matched = engine._match_bulk(mapping, object_type, queryset, records, report)
         else:
             matched = engine._match_per_object(mapping, object_type, queryset, source, client, lookup, {}, report)
