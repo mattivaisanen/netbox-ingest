@@ -33,7 +33,7 @@
   <div class="alert alert-info d-flex align-items-center gap-2" role="status" id="ingest-run"
        data-status-url="{% url 'plugins:netbox_ingest:run_status' pk=object.pk %}">
     <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
-    <span>{% trans "This run is queued or running in the background. This page refreshes when it is done." %}</span>
+    <span>{% trans "This run is not finished yet. The page updates by itself when it is done." %}</span>
   </div>
   <script>
   (function () {
