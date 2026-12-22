@@ -1,59 +1,59 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-22)
 
 New:
 
 - Live tests in the source, mapping and field forms, on the values being
-  edited (saved or not): test the endpoint (status, time, size, first
-  record and its paths), test the authentication (clear messages for
-  rejected credentials, 401 and 403, and a warning when the API answers
-  without credentials too), and test a mapping or a field against one
-  NetBox object to see what a run would write. Nothing is written.
-- The source Test page also shows the response size and content type, and
-  says when nothing is found at the records path.
+  edited, saved or not: the endpoint (status, time, size, first record and
+  its paths), the authentication, and one NetBox object from fetch to
+  result. Nothing is written.
+- Settings `job_timeout`, `max_redirects`, `secret_env_prefix` and
+  `allow_foreign_keys`; `allowed_hosts` also takes IP networks.
+- Wrong values in `PLUGINS_CONFIG` give a warning in commands such as
+  `migrate`, and a safe value is used instead.
 - Each source shows whose permissions it writes with ("Writes as").
-- Setting `job_timeout`: how long one run may take, one hour by default.
-- Settings `max_redirects`, `secret_env_prefix` and `allow_foreign_keys`;
-  `allowed_hosts` also takes IP networks.
+
+Changed:
+
+- The plugin has its own menu, Ingest, instead of entries under Plugins.
+- Runs only write objects the person may change. Scheduled runs write with
+  the permissions of the person who last changed the source, its mappings
+  or fields.
+- Permissions to run only some sources are respected.
+- Run reports leave out rows about objects the reader may not view.
+- Users, permissions, tokens and NetBox's own system data can't be mapped.
+- Links to other objects are not written unless `allow_foreign_keys` is on.
+  Fields from which NetBox calculates other values (a cable's length, a
+  power feed's voltage and similar) are never written.
+- Secrets from environment variables must start with `INGEST_`.
+- Private, loopback and link-local addresses must be listed in
+  `allowed_hosts`. Redirects and next pages are checked too.
+- Credentials are only sent to the scheme, host and port they are set up
+  for, and never appear in reports. A source pointed at a new host asks for
+  its stored secret again.
+- The object key field accepts the model's own fields, custom fields, or one
+  link to a name, slug or address.
+- The Test page of a source calls the API when Send is pressed, not when the
+  page is opened. Live tests stop after 30 seconds.
+- Needs Python 3.12, as NetBox 4.7 does.
 
 Fixed:
 
-- Runs only write objects the person may change, object permission
-  constraints included. Scheduled runs write with the permissions of the
-  person who last changed the source, its mappings or fields, and are
-  skipped when that person may no longer run sources.
-- Mappings can no longer target users, permissions, tokens or NetBox's own
-  system data, also through the REST API.
-- Secrets from environment variables must start with `INGEST_`.
-- Redirects are checked against `allowed_hosts` hop by hop, and
-  credentials are not sent to another host. Private, loopback and
-  link-local addresses must be listed in `allowed_hosts`.
-- Links to other objects and fields whose save does extra work are no
-  longer writable by default. Renaming objects that NetBox sorts by a
-  naturalized name (interfaces, for example) keeps the sort order right.
-- The object key field accepts only the model's own fields, custom fields
-  or one link to a name, slug or address.
-- Runs left "running" by a stopped worker are marked failed instead of
-  blocking later runs, and two workers can no longer both take the last
-  run slot.
 - Decimal fields, such as a site's latitude, keep updating after the first
-  write, and values are rounded to what the field stores.
-- Long runs are no longer stopped after NetBox's default five minutes.
-- A failed run also marks its NetBox job as failed, and the owner of a
-  scheduled source is notified.
+  write.
+- Long runs are no longer stopped after five minutes.
+- A failed run marks its NetBox job as failed, and the owner of a scheduled
+  source is notified.
 - A value that must be unique and is already taken is reported for that
-  object; the other objects are still written. Custom fields marked "must
-  be unique" are checked too.
+  object; the others are still written. Unique custom fields are checked.
 - Run reports only say "written" for values that were saved.
-- Fields from which NetBox calculates other values (a cable's length, a
-  device type's weight, a power feed's voltage and similar) can no longer
-  be written, so those values stay right.
-- Credentials are only sent to the scheme, host and port of the URL they
-  are set up for, also when following pages, and never appear in reports.
-- Permissions to run only some sources are respected.
-- Pointing a source at a new host asks for the stored secret again.
-- Run reports leave out rows about objects the reader may not view.
+- Runs left queued, running or applying by a stopped worker are freed. An
+  interrupted Apply can be applied again.
+- Unreadable JSON paths and regex replacements are refused when saved.
+- A regex whose group took no part in the match leaves the field alone.
+- An unreachable OAuth2 token URL is reported like any failed request.
+- Renaming objects that NetBox sorts by a naturalized name keeps the order.
 
 ## 0.1.0 (2026-11-09)
 

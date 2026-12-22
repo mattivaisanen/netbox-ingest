@@ -20,17 +20,20 @@ from django.contrib.contenttypes.models import ContentType
 from django.utils.translation import gettext as _
 
 from . import engine, http, jsonpath, matching, targets
-from .choices import AuthTypeChoices, FetchModeChoices, ItemStatusChoices as S, PaginationChoices
+from .choices import AuthTypeChoices, FetchModeChoices, PaginationChoices
+from .choices import ItemStatusChoices as S
 from .models import Mapping, Run
 from .secrets import SecretError
 
 #: Characters of the sample record shown.
 SAMPLE_CHARS = 20000
+#: A test runs inside a web request, so it may not take longer than this.
+MAX_SECONDS = 30
 
 
 def _client(source, secret=None):
     """A client that answers quickly: no retries in a live test."""
-    client = http.Client(source, secret=secret)
+    client = http.Client(source, secret=secret, max_seconds=MAX_SECONDS)
     client.max_retries = 0
     return client
 
@@ -249,7 +252,7 @@ def find_object(mapping, text, user=None):
         return None, str(exc)
     if user is not None and hasattr(queryset, 'restrict'):
         queryset = queryset.restrict(user, 'view')
-    if text.startswith('#') and text[1:].isdigit():
+    if text.startswith('#') and text[1:].isdecimal():
         obj = queryset.filter(pk=int(text[1:])).first()
         if obj is None:
             return None, _('No {model} with ID {id} passes the object filter.').format(

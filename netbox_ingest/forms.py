@@ -7,7 +7,7 @@ from utilities.forms.fields import DynamicModelChoiceField, JSONField
 from utilities.forms.rendering import FieldSet
 
 from . import parsers
-from .choices import ItemStatusChoices, RunStatusChoices, TriggerChoices
+from .choices import RunStatusChoices, TriggerChoices
 from .models import Mapping, MappingField, Source
 from .secrets import encrypt
 
@@ -138,8 +138,9 @@ class MappingFieldForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         mapping = self.instance.mapping if self.instance.mapping_id else None
-        if mapping is None and self.initial.get('mapping'):
-            mapping = Mapping.objects.filter(pk=self.initial['mapping']).first()
+        initial = str(self.initial.get('mapping') or '')
+        if mapping is None and initial.isdecimal():
+            mapping = Mapping.objects.filter(pk=initial).first()
         if mapping is not None and mapping.model is not None:
             from . import targets
 
@@ -169,10 +170,3 @@ class RunFilterForm(FilterForm):
     dry_run = forms.NullBooleanField(required=False, label=_('Dry run'), widget=forms.Select(
         choices=((None, '---------'), (True, _('Yes')), (False, _('No')))))
     fieldsets = (FieldSet('q', 'source_id', 'status', 'trigger', 'dry_run'),)
-
-
-class RunItemFilterForm(FilterForm):
-    status = forms.MultipleChoiceField(choices=ItemStatusChoices, required=False, label=_('Result'))
-    mapping_id = forms.ModelMultipleChoiceField(queryset=Mapping.objects.all(), required=False, label=_('Mapping'))
-    target = forms.CharField(required=False, label=_('Field'))
-    fieldsets = (FieldSet('q', 'status', 'mapping_id', 'target'),)

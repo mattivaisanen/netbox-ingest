@@ -14,6 +14,8 @@ when it fails.
 import logging
 from datetime import timedelta
 
+import django_rq
+from django.db import transaction
 from django.utils import timezone
 
 from core.exceptions import JobFailed
@@ -90,24 +92,50 @@ class QueueError(Exception):
 
 def enqueue_run(run, user=None):
     """Queues a run made by a person or the API."""
+    from .models import Run
+
     try:
-        job = IngestJob.enqueue(name=job_name(run.source), user=user, run_id=run.pk)
+        with transaction.atomic():
+            job = IngestJob.enqueue(name=job_name(run.source), user=user, run_id=run.pk)
+            Run.objects.filter(pk=run.pk).update(job_id=job.job_id)
+        return job
     except Exception as exc:  # noqa: BLE001 - shown instead of a server error
         logger.exception('Could not queue run %s', run.pk)
         raise QueueError(f'NetBox could not queue the job ({exc}). Check that Redis and the NetBox worker '
                          f'are running.') from exc
-    from .models import Run
-
-    Run.objects.filter(pk=run.pk).update(job_id=job.job_id)
-    return job
 
 
 def enqueue_apply(run, user):
+    """
+    Marks a dry run as applying and queues the job that writes it. The mark
+    and the job's ID are saved together, before the job can start, so
+    engine.reap_stale_runs() can always tell whether the job is still there.
+    """
+    from .choices import RunStatusChoices
+    from .models import Run
+
+    runs = Run.objects.filter(pk=run.pk)
     try:
-        return IngestJob.enqueue(name=job_name(run.source), user=user, run_id=run.pk, action='apply')
+        with transaction.atomic():
+            job = IngestJob.enqueue(name=job_name(run.source), user=user, run_id=run.pk, action='apply')
+            runs.update(status=RunStatusChoices.APPLYING, job_id=job.job_id)
+        return job
     except Exception as exc:  # noqa: BLE001
         logger.exception('Could not queue apply of run %s', run.pk)
+        runs.update(status=RunStatusChoices.DRY_RUN)
         raise QueueError(f'NetBox could not queue the job ({exc}).') from exc
+
+
+def is_waiting(job_id):
+    """True while NetBox's job queue still has the job and will run it, or is running it."""
+    from core.models import Job
+
+    job = Job.objects.filter(job_id=job_id).first() if job_id else None
+    if job is None:
+        return False
+    queue = django_rq.get_queue(job.queue_name)
+    rq_job = queue.fetch_job(str(job_id))
+    return rq_job is not None and rq_job.get_status() in ('queued', 'started', 'deferred', 'scheduled')
 
 
 def scheduled_jobs(source_id):

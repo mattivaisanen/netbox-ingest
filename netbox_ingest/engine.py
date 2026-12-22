@@ -22,14 +22,17 @@ import json
 import logging
 import time
 from collections import defaultdict
+from datetime import timedelta
 
 from django.contrib.contenttypes.models import ContentType
 from django.db import DataError, IntegrityError, connection, transaction
 from django.db.models import Q
 from django.utils import timezone
+from rq.timeouts import JobTimeoutException
 
 from . import http, jsonpath, matching, targets, transforms
-from .choices import FetchModeChoices, ItemStatusChoices as S, RunStatusChoices, TriggerChoices
+from .choices import FetchModeChoices, RunStatusChoices, TriggerChoices
+from .choices import ItemStatusChoices as S
 from .models import Run, RunItem, Source, WrittenValue
 from .secrets import SecretError
 from .settings import get_setting
@@ -38,6 +41,8 @@ logger = logging.getLogger('netbox_ingest')
 
 #: Objects written per transaction.
 CHUNK = 500
+#: How long a queued run is left alone before its job is looked for.
+QUEUE_GRACE = timedelta(minutes=5)
 #: Key for PostgreSQL advisory locks (one per source): "ingest" in hex-ish.
 LOCK_CLASS = 0x1A6E57
 #: Second key of the lock taken while counting running runs. Source IDs start
@@ -173,39 +178,56 @@ def user_error(user, source):
     return ''
 
 
-def writable_queryset(queryset, user):
+def limited_queryset(queryset, user, action):
     """
-    queryset narrowed to the objects user may change, object permission
-    constraints included. A model without NetBox's restricted querysets is
-    only written for superusers.
+    queryset narrowed to the objects user has action on, object permission
+    constraints included. For a model without NetBox's restricted querysets,
+    everything for superusers and nothing for others.
     """
     if hasattr(queryset, 'restrict'):
-        return queryset.restrict(user, 'change')
+        return queryset.restrict(user, action)
     return queryset if user.is_superuser else queryset.none()
+
+
+def writable_queryset(queryset, user):
+    """The objects of queryset that user may change."""
+    return limited_queryset(queryset, user, 'change')
 
 
 def reap_stale_runs(exclude=None):
     """
-    Marks runs left "running" by a worker that died as failed. A live run
-    holds its source's advisory lock for as long as its database connection
-    lives, so a running run whose lock is free has no worker any more.
-    Returns how many were marked.
+    Frees runs whose worker or job is gone. Returns how many.
+
+    - Running: a live run holds its source's advisory lock for as long as its
+      database connection lives, so a free lock means no worker any more.
+    - Queued or applying: nobody holds the lock while the job waits, so NetBox's
+      job queue is asked too. A lost apply goes back to being a dry run and can
+      be applied again: values it already wrote are recognised.
     """
+    from . import jobs
+
     reaped = 0
-    stale = Run.objects.filter(status=RunStatusChoices.RUNNING)
-    if exclude is not None:
-        stale = stale.exclude(pk=exclude)
-    for other in stale.only('pk', 'source_id'):
+    active = Run.objects.filter(status__in=RunStatusChoices.ACTIVE).exclude(pk=exclude)
+    # A run created a moment ago may not have its job yet.
+    just_created = Q(status=RunStatusChoices.QUEUED, created__gt=timezone.now() - QUEUE_GRACE)
+    for other in active.exclude(just_created).only('pk', 'source_id', 'status', 'job_id'):
         if not _try_lock(other.source_id):
             continue  # its worker still holds the lock
         # Taken (or taken again, for our own source): give it straight back.
         _unlock(other.source_id)
-        reaped += Run.objects.filter(pk=other.pk, status=RunStatusChoices.RUNNING).update(
-            status=RunStatusChoices.FAILED, finished=timezone.now(),
-            error='The NetBox worker stopped before the run finished (restarted or killed).',
-        )
+        if other.status != RunStatusChoices.RUNNING and jobs.is_waiting(other.job_id):
+            continue
+        # Still in the state it was read in, so a job that just started wins.
+        run = Run.objects.filter(pk=other.pk, status=other.status, job_id=other.job_id)
+        if other.status == RunStatusChoices.APPLYING:
+            reaped += run.update(status=RunStatusChoices.DRY_RUN)
+        else:
+            reaped += run.update(
+                status=RunStatusChoices.FAILED, finished=timezone.now(),
+                error='The NetBox worker stopped before the run finished (restarted or killed).'
+                if other.status == RunStatusChoices.RUNNING else 'The job was lost before it started.')
     if reaped:
-        logger.warning('Marked %s run(s) as failed: their worker had stopped.', reaped)
+        logger.warning('Freed %s run(s) whose worker or job was gone.', reaped)
     return reaped
 
 
@@ -250,7 +272,7 @@ def execute(run):
             client = http.Client(source)
             _execute(run, source, client, report, user)
             status, error = (RunStatusChoices.DRY_RUN if run.dry_run else RunStatusChoices.COMPLETED), ''
-        except (RunError, http.FetchError, SecretError, matching.FilterError) as exc:
+        except (RunError, http.FetchError, SecretError, matching.FilterError, jsonpath.PathError) as exc:
             status, error = RunStatusChoices.FAILED, str(exc)
         except Exception as exc:  # noqa: BLE001 - recorded on the run, then re-raised for the job log
             text = f'{exc.__class__.__name__}: {exc}'
@@ -287,6 +309,8 @@ def _finish(run, report, status, error=''):
 
     try:
         retention.prune()
+    except JobTimeoutException:
+        raise
     except Exception:  # noqa: BLE001 - retention must never fail a run
         logger.exception('Pruning old runs failed')
     return run
@@ -622,6 +646,8 @@ def _reindex(model, pks):
         pks = list(pks)
         for start in range(0, len(pks), 1000):
             search_backend.cache(model.objects.filter(pk__in=pks[start:start + 1000]))
+    except JobTimeoutException:
+        raise
     except Exception:  # noqa: BLE001 - search is a convenience; never fail a run on it
         logger.exception('Updating the search index failed')
 

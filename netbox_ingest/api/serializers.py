@@ -1,6 +1,6 @@
-from core.models import ObjectType
 from rest_framework import serializers
 
+from core.models import ObjectType
 from netbox.api.fields import ChoiceField, ContentTypeField
 from netbox.api.serializers import ValidatedModelSerializer
 

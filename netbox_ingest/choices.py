@@ -99,8 +99,6 @@ class RunStatusChoices(ChoiceSet):
         (SKIPPED, _('Skipped'), 'orange'),
     )
 
-    #: Nothing more happens to a run in one of these.
-    FINISHED = (COMPLETED, FAILED, SKIPPED)
     #: A job is working on the run.
     ACTIVE = (QUEUED, RUNNING, APPLYING)
 
@@ -132,6 +130,3 @@ class ItemStatusChoices(ChoiceSet):
         (AMBIGUOUS, _('Ambiguous match'), 'purple'),
         (FAILED, _('Request failed'), 'red'),
     )
-
-    #: Statuses that left a field alone for a reason the user may want to fix.
-    SKIPPED = (EDITED, FOREIGN, STALE, INVALID, AMBIGUOUS, FAILED)

@@ -93,13 +93,17 @@ class RateLimiter:
         self.lock = threading.Lock()
         self.next_at = 0.0
 
-    def wait(self):
+    def wait(self, deadline=None):
+        """Sleeps until the next request may start, but never past deadline."""
         if not self.interval:
             return
         with self.lock:
             now = time.monotonic()
             start = max(now, self.next_at)
             self.next_at = start + self.interval
+        if deadline is not None:
+            # Just past it, so that the caller's deadline check ends the test.
+            start = min(start, deadline + 0.01)
         if start > now:
             time.sleep(start - now)
 
@@ -107,13 +111,16 @@ class RateLimiter:
 class Client:
     """One run's connection to one source."""
 
-    def __init__(self, source, secret=None):
+    def __init__(self, source, secret=None, max_seconds=None):
         """
         secret replaces the source's stored secret, for testing a secret
-        typed into the form before it is saved.
+        typed into the form before it is saved. max_seconds ends the fetch
+        after that long, for tests that run inside a web request.
         """
         import requests
 
+        self.max_seconds = max_seconds
+        self.deadline = time.monotonic() + max_seconds if max_seconds else None
         self.source = source
         self.session = requests.Session()
         self.session.headers['User-Agent'] = USER_AGENT
@@ -122,6 +129,8 @@ class Client:
             self.session.headers[str(name)] = str(value)
         self.session.verify = source.verify_tls
         self.timeout = _capped(source.timeout, get_setting('request_timeout'))
+        if max_seconds:
+            self.timeout = min(self.timeout, max_seconds)
         self.rate = RateLimiter(_capped(source.requests_per_second, get_setting('max_requests_per_second')))
         self.concurrency = max(1, int(_capped(source.concurrency, get_setting('max_concurrency'))))
         self.max_bytes = int(get_setting('max_response_mb')) * 1024 * 1024
@@ -154,6 +163,8 @@ class Client:
 
     def _oauth_token(self, refresh=False):
         """Fetches (or reuses) an OAuth2 client-credentials token."""
+        import requests
+
         if self.token and not refresh:
             return self.token
         data = {'grant_type': 'client_credentials', 'client_id': self.source.auth_username,
@@ -162,7 +173,14 @@ class Client:
             data['scope'] = self.source.oauth_scope
         self.check_host(self.source.token_url)
         # No redirects: the client secret is in the body.
-        response = self.session.post(self.source.token_url, data=data, timeout=self.timeout, allow_redirects=False)
+        self._check_deadline()
+        try:
+            response = self.session.post(self.source.token_url, data=data, timeout=self.timeout,
+                                         allow_redirects=False)
+        except requests.RequestException as exc:
+            self._count(0, error=True)
+            raise FetchError(self.scrub(f'Token request failed: {exc.__class__.__name__}: {exc}'),
+                             token=True) from None
         self._count(len(response.content))
         if response.status_code >= 400:
             raise FetchError(f'Token request failed: HTTP {response.status_code}',
@@ -229,6 +247,11 @@ class Client:
         # Drop an IPv6 zone ("fe80::1%eth0") before parsing.
         return list({ipaddress.ip_address(info[4][0].split('%')[0]) for info in infos})
 
+    def _check_deadline(self):
+        if self.deadline is not None and time.monotonic() > self.deadline:
+            raise FetchError(f'Stopped: the test took more than {self.max_seconds} seconds. Try a dry run instead; '
+                             f'it runs in the background.')
+
     def _count(self, size, retry=False, error=False):
         with self.stats_lock:
             self.stats['requests'] += 1
@@ -259,7 +282,8 @@ class Client:
         method = self.source.method
         attempt, refreshed = 0, False
         while True:
-            self.rate.wait()
+            self.rate.wait(self.deadline)
+            self._check_deadline()
             headers = {}
             if self.source.auth_type == AuthTypeChoices.OAUTH2:
                 headers['Authorization'] = f'Bearer {self._oauth_token()}'
@@ -340,7 +364,7 @@ class Client:
     @staticmethod
     def _retry_after(response, attempt):
         value = response.headers.get('Retry-After', '')
-        if value.isdigit():
+        if value.isdecimal():
             return min(int(value), 60)
         return min(2 ** attempt, 30)
 
@@ -348,6 +372,7 @@ class Client:
         """The body, refusing anything larger than max_response_mb."""
         chunks, size = [], 0
         for chunk in response.iter_content(65536):
+            self._check_deadline()
             size += len(chunk)
             if size > self.max_bytes:
                 response.close()
