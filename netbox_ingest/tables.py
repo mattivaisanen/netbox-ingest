@@ -122,6 +122,7 @@ class RunItemTable(NetBoxTable):
         if model is not None and hasattr(model, 'get_absolute_url'):
             try:
                 from django.urls import reverse
+
                 from utilities.views import get_viewname
 
                 url = reverse(get_viewname(model), args=[record.object_id])

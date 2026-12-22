@@ -25,8 +25,9 @@ class ActionPermissions(TokenPermissions):
 
 
 def _check(request, source):
-    from ..views import _check_run_permission
     from django.core.exceptions import PermissionDenied as DjangoDenied
+
+    from ..views import _check_run_permission
 
     try:
         _check_run_permission(request.user, source)

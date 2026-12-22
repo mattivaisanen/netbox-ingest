@@ -21,8 +21,8 @@ import datetime
 import decimal
 import json
 
-from django.core.exceptions import FieldDoesNotExist, ValidationError
 from django.contrib.contenttypes.fields import GenericForeignKey
+from django.core.exceptions import FieldDoesNotExist, ValidationError
 from django.db import models
 from django.db.models import F, Func, Value
 from django.utils.translation import gettext as _

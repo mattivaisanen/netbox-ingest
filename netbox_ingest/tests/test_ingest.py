@@ -21,9 +21,8 @@ from extras.models import CustomField
 from users.models import ObjectPermission
 
 from netbox_ingest import engine, http, jobs, jsonpath, livetest, matching, secrets, targets
-from netbox_ingest.choices import (
-    AuthTypeChoices, ItemStatusChoices as S, PaginationChoices, RunStatusChoices, TransformChoices, TriggerChoices,
-)
+from netbox_ingest.choices import AuthTypeChoices, PaginationChoices, RunStatusChoices, TransformChoices, TriggerChoices
+from netbox_ingest.choices import ItemStatusChoices as S
 from netbox_ingest.models import Mapping, MappingField, Run, Source, WrittenValue
 
 

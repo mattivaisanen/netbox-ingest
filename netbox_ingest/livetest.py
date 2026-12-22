@@ -20,7 +20,8 @@ from django.contrib.contenttypes.models import ContentType
 from django.utils.translation import gettext as _
 
 from . import engine, http, jsonpath, matching, targets
-from .choices import AuthTypeChoices, FetchModeChoices, ItemStatusChoices as S, PaginationChoices
+from .choices import AuthTypeChoices, FetchModeChoices, PaginationChoices
+from .choices import ItemStatusChoices as S
 from .models import Mapping, Run
 from .secrets import SecretError
 

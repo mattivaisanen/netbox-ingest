@@ -172,6 +172,7 @@ def _list_url(model, params):
     from urllib.parse import urlencode
 
     from django.urls import NoReverseMatch, reverse
+
     from utilities.views import get_viewname
 
     if model is None:

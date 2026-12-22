@@ -27,8 +27,14 @@ from netbox.models import BaseModel
 from utilities.querysets import RestrictedQuerySet
 
 from .choices import (
-    AuthTypeChoices, FetchModeChoices, HttpMethodChoices, ItemStatusChoices, PaginationChoices,
-    RunStatusChoices, TransformChoices, TriggerChoices,
+    AuthTypeChoices,
+    FetchModeChoices,
+    HttpMethodChoices,
+    ItemStatusChoices,
+    PaginationChoices,
+    RunStatusChoices,
+    TransformChoices,
+    TriggerChoices,
 )
 
 
@@ -311,9 +317,7 @@ class Mapping(TimestampedModel):
 
     def clean(self):
         super().clean()
-        from . import matching
-
-        from . import targets
+        from . import matching, targets
 
         errors = {}
         if self.object_type_id:

@@ -29,7 +29,8 @@ from django.db.models import Q
 from django.utils import timezone
 
 from . import http, jsonpath, matching, targets, transforms
-from .choices import FetchModeChoices, ItemStatusChoices as S, RunStatusChoices, TriggerChoices
+from .choices import FetchModeChoices, RunStatusChoices, TriggerChoices
+from .choices import ItemStatusChoices as S
 from .models import Run, RunItem, Source, WrittenValue
 from .secrets import SecretError
 from .settings import get_setting
