@@ -36,6 +36,8 @@ Changed:
   link to a name, slug or address.
 - The Test page of a source calls the API when Send is pressed, not when the
   page is opened. Live tests stop after 30 seconds.
+- On a source's page, Run Now has the main button color and Dry Run is
+  outlined. Skipped runs and values are gray instead of orange.
 - Needs Python 3.12, as NetBox 4.7 does.
 
 Fixed:

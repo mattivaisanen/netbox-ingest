@@ -11,12 +11,12 @@
     <form action="{% url 'plugins:netbox_ingest:source_run' pk=object.pk %}" method="post" class="d-inline">
       {% csrf_token %}
       <input type="hidden" name="dry_run" value="true">
-      <button type="submit" class="btn btn-primary"><i class="mdi mdi-eye-outline"></i> {% trans "Dry Run" %}</button>
+      <button type="submit" class="btn btn-outline-primary"><i class="mdi mdi-eye-outline"></i> {% trans "Dry Run" %}</button>
     </form>
     <form action="{% url 'plugins:netbox_ingest:source_run' pk=object.pk %}" method="post" class="d-inline">
       {% csrf_token %}
       <input type="hidden" name="dry_run" value="false">
-      <button type="submit" class="btn btn-warning" title="{% trans 'Fetch and write without a dry run' %}">
+      <button type="submit" class="btn btn-primary" title="{% trans 'Fetch and write without a dry run' %}">
         <i class="mdi mdi-play"></i> {% trans "Run Now" %}
       </button>
     </form>
@@ -101,7 +101,7 @@
 <div class="card">
   <h2 class="card-header">{% trans "Recent Runs" %}
     <div class="card-actions">
-      <a href="{% url 'plugins:netbox_ingest:run_list' %}?source_id={{ object.pk }}" class="btn btn-ghost-primary btn-sm">{% trans "All runs" %}</a>
+      <a href="{% url 'plugins:netbox_ingest:run_list' %}?source_id={{ object.pk }}" class="btn btn-ghost-primary btn-sm">{% trans "All Runs" %}</a>
     </div>
   </h2>
   <div class="table-responsive">{% render_table runs_table 'inc/table.html' %}</div>
