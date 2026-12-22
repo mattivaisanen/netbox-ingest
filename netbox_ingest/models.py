@@ -89,29 +89,34 @@ class Source(TimestampedModel):
     )
     url = models.CharField(
         verbose_name=_('URL'), max_length=2000,
-        help_text=_('Per object: use {key}, {lookup} and {pk} as placeholders, e.g. https://api/items/{key}.'),
+        help_text=_('For the fetch mode "Per object", you can use the placeholders {key}, {lookup} and {pk}. '
+                    'For example, https://api/items/{key}.'),
     )
     method = models.CharField(
         verbose_name=_('method'), max_length=10, choices=HttpMethodChoices, default=HttpMethodChoices.GET,
     )
     body = models.TextField(
         verbose_name=_('request body'), blank=True,
-        help_text=_('POST only. Sent as JSON; the same placeholders as the URL work here.'),
+        help_text=_('For POST requests only. The body is sent as JSON and can use the same placeholders as '
+                    'the URL.'),
     )
     headers = models.JSONField(
         verbose_name=_('headers'), default=dict, blank=True,
-        help_text=_('Extra request headers as a JSON object. Put secrets in the authentication fields instead.'),
+        help_text=_('Additional request headers as a JSON object. Enter secrets in the authentication '
+                    'fields, not here.'),
     )
     #: Response parser, see parsers.py. Only "json" for now.
     format = models.CharField(verbose_name=_('format'), max_length=20, default='json')
     records_path = models.CharField(
         verbose_name=_('records path'), max_length=500, blank=True,
-        help_text=_('Where the records are in the response, e.g. data.items. Empty: the response itself.'),
+        help_text=_('The location of the records in the response, for example data.items. Leave blank if the '
+                    'response itself is the list of records.'),
     )
     verify_tls = models.BooleanField(verbose_name=_('verify TLS certificate'), default=True)
     timeout = models.PositiveIntegerField(
         verbose_name=_('timeout'), null=True, blank=True, validators=[MinValueValidator(1)],
-        help_text=_('Seconds per request. Empty: the administrator\'s limit.'),
+        help_text=_('Timeout for each request in seconds. Leave blank to use the limit set by the '
+                    'administrator.'),
     )
 
     # Authentication. The secret is stored encrypted, or read from an
@@ -124,15 +129,16 @@ class Source(TimestampedModel):
     )
     auth_name = models.CharField(
         verbose_name=_('header or parameter name'), max_length=100, blank=True,
-        help_text=_('For API keys, e.g. X-API-Key or api_key.'),
+        help_text=_('For API keys only, for example X-API-Key or api_key.'),
     )
     token_url = models.CharField(verbose_name=_('token URL'), max_length=2000, blank=True)
     oauth_scope = models.CharField(verbose_name=_('scope'), max_length=500, blank=True)
     secret_ciphertext = models.TextField(blank=True, editable=False)
     secret_env = models.CharField(
         verbose_name=_('secret from environment variable'), max_length=100, blank=True,
-        help_text=_('Name of an environment variable holding the secret, starting with the administrator\'s '
-                    'prefix (INGEST_ by default). Used instead of a stored secret.'),
+        help_text=_('The name of an environment variable that contains the secret. The name must start with '
+                    'the prefix set by the administrator (INGEST_ by default). This is used instead of a '
+                    'stored secret.'),
     )
 
     # Pagination
@@ -142,11 +148,11 @@ class Source(TimestampedModel):
     page_size = models.PositiveIntegerField(verbose_name=_('page size'), null=True, blank=True)
     next_path = models.CharField(
         verbose_name=_('next URL path'), max_length=500, blank=True,
-        help_text=_('Where the next page\'s URL is in the response, e.g. links.next.'),
+        help_text=_('The location of the next page URL in the response, for example links.next.'),
     )
     page_param = models.CharField(
         verbose_name=_('page / offset parameter'), max_length=100, blank=True,
-        help_text=_('Query parameter for the page number or offset.'),
+        help_text=_('The query parameter for the page number or offset.'),
     )
     size_param = models.CharField(
         verbose_name=_('page size / limit parameter'), max_length=100, blank=True,
@@ -158,11 +164,11 @@ class Source(TimestampedModel):
     lookup_records_path = models.CharField(verbose_name=_('lookup records path'), max_length=500, blank=True)
     lookup_key_path = models.CharField(
         verbose_name=_('lookup key path'), max_length=500, blank=True,
-        help_text=_('Value in each lookup record that matches an object\'s key, e.g. name.'),
+        help_text=_('The location of the object key in each lookup record, for example name.'),
     )
     lookup_value_path = models.CharField(
         verbose_name=_('lookup value path'), max_length=500, blank=True,
-        help_text=_('Value in each lookup record that becomes {lookup}, e.g. id.'),
+        help_text=_('The location of the value to use as {lookup} in each lookup record, for example id.'),
     )
 
     # Limits, capped by the administrator's settings
@@ -174,7 +180,8 @@ class Source(TimestampedModel):
     )
     interval = models.PositiveIntegerField(
         verbose_name=_('run every (minutes)'), null=True, blank=True,
-        help_text=_('Empty: manual runs only. Scheduled runs write directly, without a dry run.'),
+        help_text=_('Leave blank to run the source only manually. Scheduled runs write values immediately, '
+                    'without a dry run.'),
     )
     #: The person whose permissions scheduled runs write with: whoever last
     #: changed the source, one of its mappings or fields. Set automatically.
@@ -234,23 +241,23 @@ class Source(TimestampedModel):
 
         errors = {}
         if self._keeps_secret_for_new_host():
-            errors['secret'] = _('The URL, token URL or lookup URL points to a new host. Enter the secret again, '
-                                 'or remove it.')
+            errors['secret'] = _('The URL, token URL or lookup URL uses a new host. Enter the secret again, '
+                                 'or delete it.')
         if self.interval is not None and self.interval < (get_setting('min_interval') or 1):
-            errors['interval'] = _('The administrator allows no less than {n} minutes.').format(
+            errors['interval'] = _('The minimum interval set by the administrator is {n} minutes.').format(
                 n=get_setting('min_interval'))
         if self.auth_type in (AuthTypeChoices.HEADER, AuthTypeChoices.QUERY) and not self.auth_name:
-            errors['auth_name'] = _('Name the header or query parameter for the API key.')
+            errors['auth_name'] = _('Enter the name of the header or query parameter for the API key.')
         if self.auth_type == AuthTypeChoices.OAUTH2 and not (self.token_url and self.auth_username):
-            errors['token_url'] = _('OAuth2 needs the token URL and the client ID.')
+            errors['token_url'] = _('OAuth2 requires the token URL and the client ID.')
         if self.pagination == PaginationChoices.NEXT_URL and not self.next_path:
-            errors['next_path'] = _('Say where the next page\'s URL is.')
+            errors['next_path'] = _('Enter the location of the next page URL.')
         if self.pagination in (PaginationChoices.PAGE, PaginationChoices.OFFSET) and not self.page_param:
-            errors['page_param'] = _('Name the page or offset parameter.')
+            errors['page_param'] = _('Enter the name of the page or offset parameter.')
         if self.pagination == PaginationChoices.OFFSET and not self.page_size:
-            errors['page_size'] = _('Offset paging needs a page size.')
+            errors['page_size'] = _('Offset pagination requires a page size.')
         if self.lookup_url and not (self.lookup_key_path and self.lookup_value_path):
-            errors['lookup_key_path'] = _('A lookup needs both the key path and the value path.')
+            errors['lookup_key_path'] = _('A lookup requires both the key path and the value path.')
         errors.update(_path_errors(self, 'records_path', 'next_path', 'lookup_records_path', 'lookup_key_path',
                                    'lookup_value_path'))
         if not isinstance(self.headers, dict):
@@ -272,36 +279,37 @@ class Mapping(TimestampedModel):
     description = models.CharField(verbose_name=_('description'), max_length=200, blank=True)
     enabled = models.BooleanField(verbose_name=_('enabled'), default=True)
     weight = models.PositiveSmallIntegerField(verbose_name=_('weight'), default=100,
-                                              help_text=_('Mappings run in this order (lowest first).'))
+                                              help_text=_('Mappings with a lower weight run first.'))
     object_type = models.ForeignKey(
         to='contenttypes.ContentType', on_delete=models.PROTECT, related_name='+',
         verbose_name=_('object type'),
     )
     object_filter = models.JSONField(
         verbose_name=_('object filter'), default=dict, blank=True,
-        help_text=_('Only these objects, as NetBox filter parameters in JSON, e.g. {"status": "active"}.'),
+        help_text=_('Use only objects that match these NetBox filters, entered as JSON. For example, '
+                    '{"status": "active"}.'),
     )
     # Matching: the record's key and the object's key must be equal.
     record_key_path = models.CharField(
         verbose_name=_('record key path'), max_length=500, blank=True,
-        help_text=_('Where the record\'s key is, e.g. host.name. Per object: only needed to pick one record '
-                    'from a response that has several.'),
+        help_text=_('The location of the key in the record, for example host.name. For the fetch mode "Per '
+                    'object", this is needed only when a response contains several records.'),
     )
     record_key_regex = models.CharField(
         verbose_name=_('record key regex'), max_length=500, blank=True,
-        help_text=_('Optional. The first group (or the whole match) becomes the key. Also applied to '
-                    'the keys of a lookup.'),
+        help_text=_('Optional. The first group, or the whole match if there is no group, is used as the key. '
+                    'This also applies to the keys of a lookup.'),
     )
     object_key_field = models.CharField(
         verbose_name=_('object key field'), max_length=200, default='name',
-        help_text=_('NetBox field holding the object\'s key, e.g. name, serial, '
+        help_text=_('The NetBox field that contains the key of the object, for example name, serial, '
                     'custom_field_data__asset_id or primary_ip4__address.'),
     )
     object_key_regex = models.CharField(
         verbose_name=_('object key regex'), max_length=500, blank=True,
-        help_text=_('Optional. The first group (or the whole match) becomes the key.'),
+        help_text=_('Optional. The first group, or the whole match if there is no group, is used as the key.'),
     )
-    ignore_case = models.BooleanField(verbose_name=_('ignore case'), default=True)
+    ignore_case = models.BooleanField(verbose_name=_('ignore uppercase and lowercase'), default=True)
 
     class Meta:
         ordering = ('source', 'weight', 'name')
@@ -341,7 +349,7 @@ class Mapping(TimestampedModel):
         if not isinstance(self.object_filter, dict):
             errors['object_filter'] = _('The filter must be a JSON object.')
         if self.source_id and self.source.fetch_mode == FetchModeChoices.BULK and not self.record_key_path:
-            errors['record_key_path'] = _('Bulk sources match records by this key.')
+            errors['record_key_path'] = _('This key is required when the source gets all records at once.')
         if not errors and self.object_type_id:
             message = matching.object_key_error(self.model, self.object_key_field) \
                 or matching.filter_error(self.model, self.object_filter)
@@ -357,32 +365,35 @@ class MappingField(TimestampedModel):
                                 verbose_name=_('mapping'))
     target = models.CharField(
         verbose_name=_('NetBox field'), max_length=100,
-        help_text=_('A field of the model (e.g. description, status) or a custom field as cf_<name>.'),
+        help_text=_('A field of the model (for example, description or status), or a custom field in the '
+                    'format cf_<name>.'),
     )
     value_path = models.CharField(
         verbose_name=_('value path'), max_length=500,
-        help_text=_('Where the value is in the record, e.g. state or checks[0].result.'),
+        help_text=_('The location of the value in the record, for example state or checks[0].result.'),
     )
     transform = models.CharField(
         verbose_name=_('transform'), max_length=20, choices=TransformChoices, default=TransformChoices.NONE,
     )
     expression = models.TextField(
         verbose_name=_('expression'), blank=True,
-        help_text=_('Regex: the pattern. Jinja2: the template, with value, record and key available.'),
+        help_text=_('For a regular expression, enter the pattern. For Jinja2, enter the template. The '
+                    'template can use value, record and key.'),
     )
     replacement = models.CharField(
         verbose_name=_('replacement'), max_length=500, blank=True,
-        help_text=_('Regex only, e.g. \\1. Empty: the first group, or the whole match.'),
+        help_text=_('For regular expressions only, for example \\1. Leave blank to use the first group, or '
+                    'the whole match if there is no group.'),
     )
     table = models.JSONField(
         verbose_name=_('lookup table'), default=dict, blank=True,
-        help_text=_('Lookup only: {"api value": "NetBox value"}. A value not in the table is left alone, '
-                    'unless the table has a "*" entry.'),
+        help_text=_('For lookup tables only. Use the format {"API value": "NetBox value"}. Values that are '
+                    'not in the table are not changed, unless the table has a "*" entry.'),
     )
     overwrite_foreign = models.BooleanField(
-        verbose_name=_('overwrite values not written by the plugin'), default=False,
-        help_text=_('Off: the plugin only fills empty fields and updates values it wrote itself. On: it also '
-                    'replaces values set by people or other tools. Check a dry run first.'),
+        verbose_name=_('overwrite values from other sources'), default=False,
+        help_text=_('When off, the plugin fills only empty fields and updates only the values that it wrote. '
+                    'When on, it also replaces values from users and other tools. Check a dry run first.'),
     )
     enabled = models.BooleanField(verbose_name=_('enabled'), default=True)
 

@@ -51,7 +51,7 @@ to one tenant writes that tenant's objects only.
 
 Scheduled runs write with the permissions of the source's owner: the person
 who last changed the source, one of its mappings or fields (shown on the
-source as "Writes as"). If the owner is deactivated or loses `run_source`,
+source as "Uses permissions of"). If the owner is deactivated or loses `run_source`,
 scheduled runs are skipped with a message. Editing someone else's source
 makes you its owner, so nobody can borrow another person's rights.
 

@@ -52,8 +52,8 @@ class IngestJob(JobRunner):
         if action == 'apply':
             run = Run.objects.select_related('source').get(pk=run_id)
             counts = engine.apply(run, self.job.user)
-            self.logger.info(f'Applied {run}: {counts.get("written", 0)} written, '
-                             f'{counts.get("stale", 0)} changed since the dry run.')
+            self.logger.info(f"Applied {run}: {counts.get('written', 0)} written, {counts.get('stale', 0)} "
+                             "changed after the dry run.")
             return
 
         if run_id is not None:
@@ -62,7 +62,8 @@ class IngestJob(JobRunner):
             # A scheduled run: the source may have changed or gone since.
             source = Source.objects.filter(pk=source_id).first()
             if source is None or not source.enabled or not source.interval:
-                self.logger.info('The source is gone, disabled or unscheduled; this schedule ends.')
+                self.logger.info('The source was deleted, disabled or no longer has a schedule. This '
+                                 'schedule has ended.')
                 self.job.interval = None
                 return
             if self.job.interval != source.interval:
@@ -101,8 +102,8 @@ def enqueue_run(run, user=None):
         return job
     except Exception as exc:  # noqa: BLE001 - shown instead of a server error
         logger.exception('Could not queue run %s', run.pk)
-        raise QueueError(f'NetBox could not queue the job ({exc}). Check that Redis and the NetBox worker '
-                         f'are running.') from exc
+        raise QueueError(f'NetBox could not start the job ({exc}). Check that Redis and the NetBox worker are '
+                         'running.') from exc
 
 
 def enqueue_apply(run, user):
@@ -123,7 +124,7 @@ def enqueue_apply(run, user):
     except Exception as exc:  # noqa: BLE001
         logger.exception('Could not queue apply of run %s', run.pk)
         runs.update(status=RunStatusChoices.DRY_RUN)
-        raise QueueError(f'NetBox could not queue the job ({exc}).') from exc
+        raise QueueError(f'NetBox could not start the job ({exc}).') from exc
 
 
 def is_waiting(job_id):

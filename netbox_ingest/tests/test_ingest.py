@@ -370,7 +370,7 @@ class SetupFlowTests(TestCase):
         self.assertNotIn('tenant', choices)
         data = {'mapping': mapping.pk, 'value_path': 'x', 'transform': 'none', '_addanother': '1'}
         response = self.client.post(field_url, {**data, 'target': 'tenant'})
-        self.assertContains(response, 'links to another object')
+        self.assertContains(response, 'link to another object')
         self.assertRedirects(self.client.post(field_url, {**data, 'target': 'description'}), field_url)
 
 

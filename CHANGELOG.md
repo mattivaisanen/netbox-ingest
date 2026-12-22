@@ -12,7 +12,7 @@ New:
   `allow_foreign_keys`; `allowed_hosts` also takes IP networks.
 - Wrong values in `PLUGINS_CONFIG` give a warning in commands such as
   `migrate`, and a safe value is used instead.
-- Each source shows whose permissions it writes with ("Writes as").
+- Each source shows whose permissions it writes with ("Uses permissions of").
 - **Create & Add Mapping** and **Create & Add Fields** lead from a new source
   to its mapping and fields. The mapping's page has a **Dry Run** button.
 
@@ -47,6 +47,11 @@ Changed:
   be written.
 - A run's page refreshes by itself when the run is done.
 - An empty list of sources says what a source is for.
+- All texts are reviewed and use clear, standard English. *Every (min)* is now
+  *Interval (min)*, *Overwrites* is *Overwrites Other Values* and *Forget
+  Written Values* is *Stop Managing Values*. Stored values, settings and API
+  fields keep their names; column headings in exports and label texts in the
+  API follow the new texts.
 
 Fixed:
 

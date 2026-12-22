@@ -67,7 +67,7 @@ def model_error(model):
     if model is None:
         return _('This model is not installed.')
     if model._meta.app_label in BLOCKED_APPS:
-        return _('The plugin never writes {app} objects.').format(app=model._meta.app_label)
+        return _('The plugin never writes to {app} objects.').format(app=model._meta.app_label)
     return ''
 
 
@@ -267,9 +267,10 @@ class ForeignKeyTarget(Target):
             if len(pks) == 1:
                 return pks[0]
             if len(pks) > 1:
-                raise ValidationError(_('More than one {model} is called "{value}".').format(
+                raise ValidationError(_('More than one {model} has the name "{value}".').format(
                     model=self.related._meta.verbose_name, value=value))
-        raise ValidationError(_('No {model} "{value}".').format(model=self.related._meta.verbose_name, value=value))
+        raise ValidationError(_('No {model} has the name '
+                                '"{value}".').format(model=self.related._meta.verbose_name, value=value))
 
     def update(self, queryset, value):
         return queryset.update(**{self.field.attname: value})
@@ -327,13 +328,14 @@ class CustomFieldTarget(Target):
             try:
                 value = int(value)
             except (TypeError, ValueError):
-                raise ValidationError(_('Object custom fields take an object ID.'))
+                raise ValidationError(_('Custom fields of the type "object" require an object ID.'))
         elif cf.type == T.TYPE_MULTIOBJECT:
             items = value if isinstance(value, list) else str(value).split(',')
             try:
                 value = [int(v) for v in items]
             except (TypeError, ValueError):
-                raise ValidationError(_('Multiple object custom fields take a list of object IDs.'))
+                raise ValidationError(_('Custom fields of the type "multiple objects" require a list of '
+                                        'object IDs.'))
         cf.validate(value)
         if value is None and cf.required:
             raise ValidationError(_('{field} is required.').format(field=cf.name))
@@ -408,17 +410,18 @@ def resolve(model, name):
     try:
         field = model._meta.get_field(name)
     except FieldDoesNotExist:
-        raise TargetError(_('{model} has no field "{name}". Custom fields are written as cf_<name>.').format(
+        raise TargetError(_('{model} has no field "{name}". Enter custom fields in the format cf_<name>.').format(
             model=model._meta.verbose_name, name=name))
     if not _writable(model, field) or _has_side_effects(model, field):
-        raise TargetError(_('The field "{name}" cannot be written by the plugin.').format(name=name))
+        raise TargetError(_('The plugin cannot write to the field "{name}".').format(name=name))
     if isinstance(field, models.ForeignKey):
         from .settings import get_setting
 
         if not get_setting('allow_foreign_keys'):
             raise TargetError(_(
-                '"{name}" links to another object. The administrator has not allowed writing links '
-                '(allow_foreign_keys), because a bulk write skips the checks NetBox makes on save.'
+                '"{name}" is a link to another object. The administrator has not allowed the plugin to write '
+                'links (allow_foreign_keys), because bulk updates skip the checks that NetBox makes when an '
+                'object is saved.'
             ).format(name=name))
         return ForeignKeyTarget(model, name, field)
     return ModelFieldTarget(model, name, field)

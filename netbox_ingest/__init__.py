@@ -12,7 +12,10 @@ from netbox.plugins import PluginConfig
 class IngestConfig(PluginConfig):
     name = 'netbox_ingest'
     verbose_name = 'Ingest'
-    description = 'Pull data from JSON APIs into NetBox fields, with matching, transforms and dry runs.'
+    description = (
+        'Copy data from JSON APIs into NetBox fields. You can match and transform the data, and test it with '
+        'a dry run.'
+    )
     version = '0.2.0'
     author = 'Matti'
     base_url = 'ingest'

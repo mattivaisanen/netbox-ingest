@@ -80,7 +80,7 @@ def object_key_error(model, path):
         return f'Unknown field: "{path}".'
     if parts[0] == 'custom_field_data':
         if len(parts) != 2:
-            return 'Field: a custom field is written custom_field_data__<name>.'
+            return 'Field: enter a custom field in the format custom_field_data__<name>.'
         from extras.models import CustomField
 
         if not any(cf.name == parts[1] for cf in CustomField.objects.get_for_model(model)):
@@ -93,8 +93,8 @@ def object_key_error(model, path):
         return ''
     if len(parts) > 2 or not field.is_relation or parts[1] not in RELATED_KEY_FIELDS \
             or _plain_field(field.related_model, parts[1]) is None:
-        return (f'Field: only the model\'s own fields, custom_field_data__<name>, or one link followed by '
-                f'{", ".join(RELATED_KEY_FIELDS)} (e.g. {parts[0]}__name) can be used.')
+        return ("Field: use a field of the model, custom_field_data__<name>, or a related object followed by "
+                f"{', '.join(RELATED_KEY_FIELDS)} (for example, {parts[0]}__name).")
     return ''
 
 
@@ -108,7 +108,7 @@ def filtered_queryset(model, params):
         return queryset
     filterset_class = registry['filtersets'].get(f'{model._meta.app_label}.{model._meta.model_name}')
     if filterset_class is None:
-        raise FilterError(f'{model._meta.verbose_name} has no NetBox filters; leave the filter empty.')
+        raise FilterError(f'{model._meta.verbose_name} does not support NetBox filters. Leave the filter blank.')
     data = QueryDict(mutable=True)
     for key, value in params.items():
         for item in value if isinstance(value, list) else [value]:
@@ -116,7 +116,7 @@ def filtered_queryset(model, params):
     filterset = filterset_class(data, queryset=queryset)
     if not filterset.is_valid():
         errors = '; '.join(f'{k}: {" ".join(map(str, v))}' for k, v in filterset.errors.items())
-        raise FilterError(f'Invalid filter: {errors}')
+        raise FilterError(f'The filter is not valid: {errors}')
     unknown = set(params) - set(filterset.filters)
     if unknown:
         raise FilterError(f'Unknown filter: {", ".join(sorted(unknown))}')

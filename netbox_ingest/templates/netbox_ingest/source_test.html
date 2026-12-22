@@ -7,13 +7,13 @@
 <div class="card">
   <h2 class="card-header">{% trans "Test Request" %}</h2>
   <div class="card-body">
-    <p class="text-muted">{% trans "Calls the API once and shows the response. Nothing is written. The edit form has the same test for unsaved values." %}</p>
+    <p class="text-muted">{% trans "Sends one request to the API and shows the response. No data is written. The edit form has the same test for values that are not saved yet." %}</p>
     <form method="post" class="row g-2 align-items-end mb-3">
       {% csrf_token %}
       {% if object.fetch_mode == 'per-object' %}
         <div class="col-auto">
           <label class="form-label" for="key">{% trans "Object key" %}</label>
-          <input type="text" class="form-control" name="key" id="key" value="{{ key }}" placeholder="{% trans 'e.g. a device name' %}">
+          <input type="text" class="form-control" name="key" id="key" value="{{ key }}" placeholder="{% trans 'For example, a device name' %}">
         </div>
       {% endif %}
       <div class="col-auto"><button type="submit" class="btn btn-primary">{% trans "Send" %}</button></div>

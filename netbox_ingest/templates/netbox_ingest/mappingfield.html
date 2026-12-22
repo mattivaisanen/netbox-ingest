@@ -10,11 +10,11 @@
       <table class="table table-hover attr-table">
         <tr><th scope="row">{% trans "Mapping" %}</th><td>{{ object.mapping|linkify }}</td></tr>
         <tr><th scope="row">{% trans "NetBox field" %}</th><td><code>{{ object.target }}</code>
-          {% if not object.is_custom_field %}<span class="badge text-bg-orange" title="{% trans 'A built-in NetBox field. Check a dry run before writing.' %}">{% trans "core field" %}</span>{% endif %}</td></tr>
+          {% if not object.is_custom_field %}<span class="badge text-bg-orange" title="{% trans 'This is a built-in NetBox field. Check a dry run before you write values.' %}">{% trans "built-in field" %}</span>{% endif %}</td></tr>
         <tr><th scope="row">{% trans "Value path" %}</th><td><code>{{ object.value_path }}</code></td></tr>
         <tr><th scope="row">{% trans "Enabled" %}</th><td>{% checkmark object.enabled %}</td></tr>
-        <tr><th scope="row">{% trans "Overwrites values not written by the plugin" %}</th><td>{% checkmark object.overwrite_foreign %}</td></tr>
-        <tr><th scope="row">{% trans "Values the plugin answers for" %}</th><td>{{ owned_count }}</td></tr>
+        <tr><th scope="row">{% trans "Overwrite values from other sources" %}</th><td>{% checkmark object.overwrite_foreign %}</td></tr>
+        <tr><th scope="row">{% trans "Values managed by the plugin" %}</th><td>{{ owned_count }}</td></tr>
       </table>
     </div>
   </div>

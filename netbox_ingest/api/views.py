@@ -103,7 +103,7 @@ class RunViewSet(NetBoxReadOnlyModelViewSet):
         run = get_object_or_404(Run.objects.restrict(request.user, 'view').select_related('source'), pk=pk)
         _check(request, run.source)
         if not run.can_apply:
-            raise ValidationError({'detail': 'Only a finished dry run that was not applied yet can be applied.'})
+            raise ValidationError({'detail': 'Only a finished dry run that has not been applied can be applied.'})
         try:
             jobs.enqueue_apply(run, request.user)
         except jobs.QueueError as exc:

@@ -21,11 +21,12 @@ APP = 'netbox_ingest'
 def _check_run_permission(user, source):
     """A person running a source needs run_source and change on every model it writes."""
     if not engine.may_run(user, source):
-        raise PermissionDenied(_('You may not run this source.'))
+        raise PermissionDenied(_('You do not have permission to run this source.'))
     for mapping in source.mappings.filter(enabled=True).select_related('object_type'):
         model = mapping.model
         if model is not None and not user.has_perm(f'{model._meta.app_label}.change_{model._meta.model_name}'):
-            raise PermissionDenied(_('Running this source writes {model} objects, which you may not change.').format(
+            raise PermissionDenied(_('This source writes to {model} objects, which you do not have '
+                                     'permission to change.').format(
                 model=model._meta.verbose_name))
 
 
@@ -113,7 +114,7 @@ class SourceRunView(ConditionalLoginRequiredMixin, View):
             run.delete()
             messages.error(request, str(exc))
             return redirect(source.get_absolute_url())
-        messages.info(request, _('Dry run queued.') if dry_run else _('Run queued.'))
+        messages.info(request, _('The dry run was started.') if dry_run else _('The run was started.'))
         return redirect(run.get_absolute_url())
 
 
@@ -240,7 +241,7 @@ class MappingForgetView(ConditionalLoginRequiredMixin, View):
         mapping = get_object_or_404(Mapping.objects.restrict(request.user, 'change'), pk=pk)
         count = engine.forget(mapping)
         messages.success(request, _(
-            'Forgot {n} written values. The plugin treats them as set by someone else from now on.'
+            'The plugin no longer manages {n} values. It treats them as values from another source.'
         ).format(n=count))
         return redirect(mapping.get_absolute_url())
 
@@ -383,14 +384,15 @@ class RunApplyView(ConditionalLoginRequiredMixin, View):
         run = get_object_or_404(Run.objects.restrict(request.user, 'view').select_related('source'), pk=pk)
         _check_run_permission(request.user, run.source)
         if not run.can_apply:
-            messages.error(request, _('Only a finished dry run that was not applied yet can be applied.'))
+            messages.error(request, _('Only a finished dry run that has not been applied can be applied.'))
             return redirect(run.get_absolute_url())
         try:
             jobs.enqueue_apply(run, request.user)
         except jobs.QueueError as exc:
             messages.error(request, str(exc))
         else:
-            messages.info(request, _('Applying in the background; reload to see the result.'))
+            messages.info(request, _('The values are being written in the background. Reload the page to see '
+                                     'the result.'))
         return redirect(run.get_absolute_url())
 
 
@@ -419,13 +421,14 @@ class LiveTestView(ConditionalLoginRequiredMixin, View):
         try:
             return super().dispatch(request, *args, **kwargs)
         except PermissionDenied as exc:
-            return self.respond(request, errors=[(_('Permission'), str(exc) or _('You may not run this test.'))])
+            return self.respond(request, errors=[(_('Permission'), str(exc) or _('You do not have permission to '
+                                                                                 'run this test.'))])
 
     def bind(self, request):
         """(instance, form) from the posted form values; checks permissions."""
         meta = self.model._meta
         if not request.user.has_perm(f'{APP}.run_source'):
-            raise PermissionDenied(_('Live tests call the API, which needs permission to run sources.'))
+            raise PermissionDenied(_('Live tests send requests to the API. You need permission to run sources.'))
         pk = request.POST.get('_test_pk')
         if pk:
             if not pk.isdecimal():
@@ -445,7 +448,8 @@ class LiveTestView(ConditionalLoginRequiredMixin, View):
     def check_source(request, source):
         """A saved source is only called for people who may run it."""
         if not engine.may_run(request.user, source):
-            raise PermissionDenied(_('Live tests call the API, and you may not run this source.'))
+            raise PermissionDenied(_('Live tests send requests to the API, and you do not have permission to '
+                                     'run this source.'))
 
     def get_form(self, request, instance):
         return self.form_class(data=request.POST, instance=instance)

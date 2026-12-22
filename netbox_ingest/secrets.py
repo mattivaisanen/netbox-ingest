@@ -43,7 +43,8 @@ def decrypt(ciphertext):
         return _fernet().decrypt(ciphertext.encode()).decode()
     except InvalidToken as exc:
         raise SecretError(
-            'The stored secret cannot be read (NetBox\'s SECRET_KEY changed?). Enter it again on the source.'
+            'The stored secret cannot be read. The SECRET_KEY of NetBox may have changed. Enter the secret '
+            'again in the source.'
         ) from exc
 
 
@@ -53,7 +54,7 @@ def env_name_error(name):
 
     prefix = get_setting('secret_env_prefix') or ''
     if name and not name.startswith(prefix):
-        return f'Only environment variables starting with {prefix} can be used (secret_env_prefix).'
+        return f'The name of the environment variable must start with {prefix} (secret_env_prefix).'
     return ''
 
 

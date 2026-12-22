@@ -17,7 +17,7 @@ class SourceTable(NetBoxTable):
     auth_type = columns.ChoiceFieldColumn()
     url = tables.Column(verbose_name=_('URL'))
     mappings = tables.Column(accessor='mapping_count', verbose_name=_('Mappings'), orderable=False)
-    interval = tables.Column(verbose_name=_('Every (min)'))
+    interval = tables.Column(verbose_name=_('Interval (min)'))
     actions = columns.ActionsColumn(actions=('edit', 'delete'))
 
     class Meta(NetBoxTable.Meta):
@@ -49,7 +49,7 @@ class MappingFieldTable(NetBoxTable):
     mapping = tables.Column(linkify=True)
     enabled = columns.BooleanColumn()
     transform = columns.ChoiceFieldColumn()
-    overwrite_foreign = columns.BooleanColumn(verbose_name=_('Overwrites'))
+    overwrite_foreign = columns.BooleanColumn(verbose_name=_('Overwrites Other Values'))
     value_path = tables.TemplateColumn('<code>{{ value }}</code>')
     actions = columns.ActionsColumn(actions=('edit', 'delete'))
 
@@ -83,7 +83,7 @@ class RunTable(NetBoxTable):
     def render_summary(self, record):
         text = _counts(record, (
             ('written', _('written')), ('planned', _('to write')), ('unchanged', _('unchanged')),
-            ('edited', _('edited')), ('foreign', _('not ours')), ('invalid', _('invalid')),
+            ('edited', _('edited')), ('foreign', _('from other sources')), ('invalid', _('invalid')),
             ('failed', _('failed')),
         ))
         return text or (record.error[:80] if record.error else '—')

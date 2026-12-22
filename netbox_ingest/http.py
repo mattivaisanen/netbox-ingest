@@ -71,11 +71,11 @@ def host_error(host, addresses, allowed_hosts):
         return any(_entry_matches(e, host, address) for e in allowed_hosts)
 
     if allowed_hosts and not all(covered(a) for a in addresses):
-        return f'The host {host} is not in the administrator\'s allowed_hosts.'
+        return f'The host {host} is not in the allowed_hosts setting.'
     for address in addresses:
         if not address.is_global and not covered(address):
-            return (f'The host {host} is a private, loopback or link-local address ({address}). '
-                    f'The administrator must list it in allowed_hosts to allow it.')
+            return (f'The host {host} is a private, loopback or link-local address ({address}). To allow it, '
+                    'the administrator must add it to the allowed_hosts setting.')
     return ''
 
 
@@ -179,16 +179,16 @@ class Client:
                                          allow_redirects=False)
         except requests.RequestException as exc:
             self._count(0, error=True)
-            raise FetchError(self.scrub(f'Token request failed: {exc.__class__.__name__}: {exc}'),
+            raise FetchError(self.scrub(f'The token request failed: {exc.__class__.__name__}: {exc}'),
                              token=True) from None
         self._count(len(response.content))
         if response.status_code >= 400:
-            raise FetchError(f'Token request failed: HTTP {response.status_code}',
+            raise FetchError(f'The token request failed: HTTP {response.status_code}',
                              status=response.status_code, token=True)
         try:
             self.token = response.json()['access_token']
         except (ValueError, KeyError) as exc:
-            raise FetchError('The token response has no access_token.', token=True) from exc
+            raise FetchError('The token response does not contain an access_token.', token=True) from exc
         return self.token
 
     # Helpers
@@ -216,7 +216,7 @@ class Client:
     def check_host(self, url):
         """Raises FetchError unless url may be called (scheme, allowed_hosts, address)."""
         if AMBIGUOUS_URL.search(url):
-            raise FetchError('The URL has a backslash or control character.')
+            raise FetchError('The URL contains a backslash or a control character.')
         parts = urlsplit(url)
         if parts.scheme not in ('http', 'https'):
             raise FetchError(f'Only http and https URLs are allowed: {self.redact(url)}')
@@ -243,14 +243,14 @@ class Client:
         try:
             infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         except OSError as exc:
-            raise FetchError(f'The host {host} cannot be resolved: {exc}') from None
+            raise FetchError(f'The host name {host} could not be found: {exc}') from None
         # Drop an IPv6 zone ("fe80::1%eth0") before parsing.
         return list({ipaddress.ip_address(info[4][0].split('%')[0]) for info in infos})
 
     def _check_deadline(self):
         if self.deadline is not None and time.monotonic() > self.deadline:
-            raise FetchError(f'Stopped: the test took more than {self.max_seconds} seconds. Try a dry run instead; '
-                             f'it runs in the background.')
+            raise FetchError(f'The test was stopped because it took more than {self.max_seconds} seconds. Use '
+                             'a dry run instead, which runs in the background.')
 
     def _count(self, size, retry=False, error=False):
         with self.stats_lock:
@@ -430,7 +430,9 @@ class Client:
             else:
                 return records
         if log:
-            log('warning', f'Stopped after {self.max_pages} pages (max_pages); later records were not read.')
+            log('warning', (
+                f'The run stopped after {self.max_pages} pages (max_pages). Later records were not read.'
+            ))
         return records
 
     def fetch_many(self, requests_):
